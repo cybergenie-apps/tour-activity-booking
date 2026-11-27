@@ -16,7 +16,7 @@ const uniqueEmail = (prefix:string) => prefix+"-"+randomUUID().slice(0,8)+"@exam
 
 const testWithGuest = test.extend<{guest:Page}>({
   guest: async ({browser,baseURL},runWithGuest) => {
-    const page = await browser.newPage({baseURL});
+    const page = await browser.newPage({baseURL,viewport:{width:1360,height:940}});
     try { await runWithGuest(page); }
     finally { await page.close(); }
   },
@@ -231,11 +231,13 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
     await expect(guest).toHaveURL(/\/portal\//);
     await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
+    await guest.screenshot({path:"artifacts/guest-waiver.png",animations:"disabled",fullPage:true});
     await guest.getByLabel("Full name",{exact:true}).fill("Avery Kayaker");
     await guest.getByLabel("I agree to the terms shown above.").check();
     await guest.getByRole("button",{name:"Submit signed waiver",exact:true}).click();
     await expect(guest.getByText("Waiver recorded.",{exact:true})).toBeVisible();
     await pay(guest,/^Pay for booking/);
+    await guest.screenshot({path:"artifacts/confirmed-booking.png",animations:"disabled",fullPage:true});
     const unavailable = await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"reservation",
       offer:fixture.ids.offer, name:"Competing guest",email:uniqueEmail("competition"),data:{quantity:1}}});
     expect(unavailable.status()).toBe(409);
@@ -248,6 +250,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await page.goto("/workspace/print?id="+fixture.ids.offer);
     await expect(page.getByRole("heading",{name:"Guest manifest"})).toBeVisible();
     await expect(page.getByText("Signed",{exact:true})).toBeVisible();
+    await page.screenshot({path:"artifacts/guest-manifest.png",animations:"disabled",fullPage:true});
     return;
   }
   if (slug === "studio-booking") {
