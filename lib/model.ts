@@ -187,6 +187,7 @@ export type PublicOffer = {
   ends_at: string | null;
   description: string | null;
   amount_cents: number;
+  available?: number;
   detail: RecordData;
 };
 

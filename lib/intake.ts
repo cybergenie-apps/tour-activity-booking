@@ -35,8 +35,14 @@ export async function publicCatalog() {
       .in("status",["open","active"]).order("starts_at",{ascending:true,nullsFirst:false}).limit(250);
     if (mode.futureOnly) query = query.gt("starts_at",new Date().toISOString());
     const rows = must(await query) as AppRecord[];
-    catalog[mode.key] = rows.map((row) => ({
+    const seats = mode.catalog === "departure" && rows.length
+      ? must(await db.rpc("app_departure_availability",{p_departures:rows.map(({id}) => id)})) as {id:string;available:number}[]
+      : [];
+    const counts = new Map(seats.map(({id,available}) => [id,available]));
+    const bookableRows = mode.catalog === "departure" ? rows.filter(({id}) => counts.has(id)) : rows;
+    catalog[mode.key] = bookableRows.map((row) => ({
       id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at,description:stringValue(row.data.description) || null,
+      available:counts.get(row.id),
       amount_cents:row.amount_cents,detail:Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
       ),

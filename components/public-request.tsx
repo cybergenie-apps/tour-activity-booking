@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
 import { stringValue } from "@/lib/model";
-import { defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
+import { ApiError, defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
 
 const app:AppDefinition = definition;
 type CatalogResponse = {
@@ -41,6 +41,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const offers = catalog?.catalog[mode.key] ?? [];
   const selected = offers.find((item) => item.id === offer);
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
+  const soldOut = selected?.available === 0;
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
   const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity)
     .map((item) => ({id:item.id,title:item.title+" · "+Money(item.amount)}));
@@ -63,8 +64,13 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         }
       }
       router.push(result.portal);
-    } catch (error) { setError(messageOf(error)); }
-    finally { setBusy(false); }
+    } catch (error) {
+      setError(messageOf(error));
+      if (error instanceof ApiError && (error.code === "CAPACITY" || error.code === "SCHEDULE" || error.code === "OFFER")) {
+        const updated = await requestJson<CatalogResponse>("public").catch(() => null);
+        if (updated) setCatalog(updated);
+      }
+    } finally { setBusy(false); }
   }
 
   return <main className="public-frame public-flow">
@@ -87,13 +93,18 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         <legend>{mode.catalogLabel}</legend>
         {!catalog ? <p className="muted">Loading availability…</p> : null}
         {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
-        {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}>
-          <input type="radio" name="offer" value={item.id} checked={offer === item.id} required
+        {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}
+          data-sold-out={item.available === 0 || undefined}>
+          <input type="radio" name="offer" value={item.id} checked={offer === item.id} required disabled={item.available === 0}
             onChange={() => {setOffer(item.id);setData({});requestId.current=null;setError("");}}/>
           <span><strong>{item.title}</strong>
             {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
             {item.description ? <small>{item.description}</small> : null}</span>
-          {item.amount_cents ? <span className="offer-price">{Money(item.amount_cents)}</span>:null}
+          <span className="offer-summary">
+            {item.amount_cents ? <span className="offer-price">{Money(item.amount_cents)}</span> : null}
+            {item.available !== undefined ? <small className="offer-availability">{item.available === 0
+              ? "Sold out" : item.available + (item.available === 1 ? " spot left" : " spots left")}</small> : null}
+          </span>
         </label>)}
       </fieldset>:null}
       <div className="subhead"><h2>Contact details</h2></div>
@@ -107,7 +118,8 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       </div>
       {fields.length ? <div className="subhead"><h2>Request details</h2></div> : null}
       <div className="form-grid">
-        {fields.map((field) => <FieldInput key={field.key} field={field} timezone={timezone}
+        {fields.map((field) => <FieldInput key={field.key} timezone={timezone}
+          field={field.key === "quantity" && selected?.available ? {...field,max:Math.min(field.max ?? 50,selected.available)} : field}
           choices={field.key === "tier"||field.key === "addons" ? optionChoices(field.target ?? "") : undefined}
           value={data[field.key] ?? defaultValue(field)} change={(value) => setData((previous) => ({...previous,[field.key]:value}))}/>)}
         {mode.waitlist ? <label className="toggle-line wide"><input type="checkbox" checked={waitlist}
@@ -118,7 +130,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       </div>
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
       <div className="actions">
-        <button className="button primary" type="submit" disabled={busy || !!savedLink || !!mode.catalog && !selected}>
+        <button className="button primary" type="submit" disabled={busy || !!savedLink || !!mode.catalog && (!selected || soldOut)}>
           {busy ? "Saving…" : mode.button}<Glyph name="right" size={17}/>
         </button>
       </div>

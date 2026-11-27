@@ -100,3 +100,40 @@ if (definition.slug === "studio-booking") {
   }
   console.log("✓ Recurring membership renewal resets credits and failed billing marks the pass overdue");
 }
+
+if (definition.slug === "tour-booking") {
+  const gear = first(must(await db.from("app_records").insert({
+    kind:"resource",title:"Synthetic shared equipment",status:"active",data:{capacity:3},
+  }).select("*").single()) as AppRecord|null);
+  const start = Date.parse(fixture.unusedAt);
+  const transition = new Date(start + 3600000).toISOString();
+  const ids = Array.from({length:3},() => randomUUID());
+  const departure = first(must(await db.from("app_records").insert({
+    kind:"departure",title:"Synthetic departure availability",status:"open",starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,
+    data:{activity:fixture.ids.activity,capacity:6,resources:[gear.id],public:true},
+  }).select("*").single()) as AppRecord|null);
+  const spots = async () => {
+    const rows = must(await db.rpc("app_departure_availability",{p_departures:[departure.id]})) as {id:string;available:number}[];
+    return first(rows).available;
+  };
+
+  try {
+    assert.equal(await spots(),3);
+    const [firstUse,laterUse,expiredUse] = ids;
+    const liveHold = new Date(Date.now()+1800000).toISOString();
+    const attempt = async (id:string,from:string,to:string,hold:string|null) =>
+      must(await db.rpc("app_save_record",{p_actor:null,p_row:{id,kind:"test_booking",title:"Synthetic occupancy",
+        status:"pending",version:0,starts_at:from,ends_at:to,hold_until:hold},p_resources:[gear.id],p_quantity:1}));
+    await attempt(firstUse,fixture.unusedAt,transition,liveHold);
+    await attempt(laterUse,transition,fixture.unusedEnd,null);
+    await attempt(expiredUse,fixture.unusedAt,fixture.unusedEnd,new Date(Date.now()-60000).toISOString());
+    assert.equal(await spots(),2,"Disjoint uses count by peak occupancy, and expired holds free their capacity.");
+    must(await db.from("app_allocations").update({expires_at:liveHold}).eq("record_id",expiredUse));
+    assert.equal(await spots(),1,"An overlapping active hold also reduces sellable capacity.");
+  } finally {
+    must(await db.from("app_records").delete().in("id",ids));
+    must(await db.from("app_records").delete().eq("id",departure.id));
+    must(await db.from("app_records").delete().eq("id",gear.id));
+  }
+  console.log("✓ Live availability accounts for shared equipment, overlapping use, and expired holds");
+}

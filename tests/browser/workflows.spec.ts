@@ -226,7 +226,9 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
   }
   if (slug === "tour-booking") {
     await guest.goto("/request");
-    await guest.getByRole("radio",{name:/Evening Harbor Kayak/}).check();
+    const finalSpot = guest.getByRole("radio",{name:/Evening Harbor Kayak.*1 spot left/});
+    await finalSpot.check();
+    await expect(guest.getByLabel("Guests",{exact:true})).toHaveAttribute("max","1");
     await contact(guest,"Avery Kayaker",email);
     await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
     await expect(guest).toHaveURL(/\/portal\//);
@@ -242,6 +244,12 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
       offer:fixture.ids.offer, name:"Competing guest",email:uniqueEmail("competition"),data:{quantity:1}}});
     expect(unavailable.status()).toBe(409);
     expect((await unavailable.json()).code).toBe("CAPACITY");
+    const catalog = await guest.context().newPage();
+    await catalog.goto("/request");
+    await expect(catalog.getByRole("radio",{name:/Evening Harbor Kayak.*Sold out/})).toBeDisabled();
+    await expect(catalog.getByRole("radio",{name:/Weekend Harbor Kayak/})).toBeEnabled();
+    await catalog.screenshot({path:"artifacts/departure-availability.png",animations:"disabled",fullPage:true});
+    await catalog.close();
     await signIn(page);
     await chooseRow(page,"reservation","Booking · Evening Harbor Kayak");
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("checked_in");

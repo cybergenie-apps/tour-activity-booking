@@ -119,6 +119,10 @@ small { font-size:.8rem; color:var(--muted); }
 .offer:hover,.offer.chosen { border-color:var(--accent);background:color-mix(in srgb,var(--accent) 5%,white); }
 .offer>span:nth-child(2) { flex:1; }
 .offer small { display:block; }
+.offer-summary { text-align:right; white-space:nowrap; }
+.offer-availability { font-weight:650; }
+.offer[data-sold-out="true"] { background:var(--wash); cursor:default; }
+.offer[data-sold-out="true"]:hover { border-color:var(--line); }
 .offer-price { color:var(--accent);font-weight:750; }
 .auth-shell { padding:36px 16px; margin:0 auto;display:grid;place-items:start center; }
 .auth-card { width:min(100%,430px); padding:28px; }
