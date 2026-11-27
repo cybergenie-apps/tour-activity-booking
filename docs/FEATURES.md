@@ -9,6 +9,40 @@ Self-hostable booking for tours, activities, and rentals. Start with the synthet
 - Attach an activity's waiver template. A guest can review and accept its terms through a private link. Staff checks their status at departure and can print manifests with party sizes and waiver status.
 - See upcoming departures, occupancy, payment totals, check-ins, and booking sources in the workspace and CSV data.
 
+## Workflow screenshots
+
+These screenshots show the app in the seeded demo with fictional records.
+
+### Tour operations overview
+
+Operators can track upcoming departures, checkout holds, and who has checked in.
+
+![Tour operator dashboard with departures on sale, checkout holds, bookings, and check-ins](screenshots/desktop-workspace.png)
+
+### Choose a departure
+
+Guests pick a departure and enter their details before reserving places.
+
+![Mobile tour booking page listing upcoming departures and guest details](screenshots/mobile-request.png)
+
+### Sign a waiver
+
+The guest reviews the activity’s waiver and signs it from their booking link.
+
+![Guest portal with a kayak participation waiver, name field, and agreement checkbox](screenshots/guest-waiver.png)
+
+### Confirm the booking
+
+The booking is confirmed after payment and the guest can review the details in their portal.
+
+![Confirmed kayak booking in the guest portal after a simulated payment](screenshots/confirmed-booking.png)
+
+### Review the departure manifest
+
+The departure manifest shows who is checked in and whose waiver is signed.
+
+![Printable tour manifest showing guest check-in and signed waiver status](screenshots/guest-manifest.png)
+
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
