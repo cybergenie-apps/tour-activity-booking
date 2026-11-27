@@ -49,6 +49,12 @@ The departure manifest shows who is checked in and whose waiver is signed.
 
 ![Printable tour manifest showing guest check-in and signed waiver status](screenshots/guest-manifest.png)
 
+### See which departures still have space
+
+A departure that fills up remains visible beside other dates with available spots.
+
+![Booking form showing a sold-out kayak departure and available alternatives](screenshots/departure-availability.png)
+
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
