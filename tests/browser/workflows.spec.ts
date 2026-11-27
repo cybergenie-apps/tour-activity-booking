@@ -244,12 +244,10 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
       offer:fixture.ids.offer, name:"Competing guest",email:uniqueEmail("competition"),data:{quantity:1}}});
     expect(unavailable.status()).toBe(409);
     expect((await unavailable.json()).code).toBe("CAPACITY");
-    const catalog = await guest.context().newPage();
-    await catalog.goto("/request");
-    await expect(catalog.getByRole("radio",{name:/Evening Harbor Kayak.*Sold out/})).toBeDisabled();
-    await expect(catalog.getByRole("radio",{name:/Weekend Harbor Kayak/})).toBeEnabled();
-    await catalog.screenshot({path:"artifacts/departure-availability.png",animations:"disabled",fullPage:true});
-    await catalog.close();
+    await guest.goto("/request");
+    await expect(guest.getByRole("radio",{name:/Evening Harbor Kayak.*Sold out/})).toBeDisabled();
+    await expect(guest.getByRole("radio",{name:/Weekend Harbor Kayak/})).toBeEnabled();
+    await guest.screenshot({path:"artifacts/departure-availability.png",animations:"disabled",fullPage:true});
     await signIn(page);
     await chooseRow(page,"reservation","Booking · Evening Harbor Kayak");
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("checked_in");
