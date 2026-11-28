@@ -420,3 +420,110 @@ testWithGuest("a mixed party uses one coupon redemption and can pay later",async
   await expect(guest.getByText("2 × Adult · 1 × Youth",{exact:true})).toBeVisible();
   await expect(guest.getByRole("button",{name:/Pay remaining balance.*91\.80/})).toBeVisible();
 });
+
+test("calendar and departures use public inventory math after a shared resource is booked",async ({page})=>{
+  await signIn(page);
+  async function make(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const location=fixture.ids.site;
+  const activity=await make("activity","Bay paddle series","active",{location,type:"Tour",public:true});
+  const boat=await make("resource","Shared two-seat boat","active",{location,type:"Equipment",capacity:2});
+  const time={starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd};
+  const data={...time,location,activity:activity.id,resources:[boat.id],capacity:4,amount:"25",public:true};
+  const first=await make("departure","Bay morning paddle","open",data);
+  const second=await make("departure","Bay photo tour","open",data);
+  const available=async ()=>{
+    const response=await page.request.get("/api/public");
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return (await response.json()).catalog.reservation.find((row:{id:string;available:number})=>row.id===second.id)?.available;
+  };
+  expect(await available()).toBe(2);
+  const booking=await make("reservation","Parker family booking","confirmed",{departure:first.id,location,customer:fixture.ids.member,quantity:2});
+  expect(await available()).toBe(0);
+  await page.reload();
+  await page.getByRole("button",{name:"Calendar",exact:true}).click();
+  await page.getByRole("button",{name:"Day",exact:true}).click();
+  const date=localInput(fixture.unusedAt,zone).slice(0,10);
+  await page.getByLabel("Date",{exact:true}).fill(date);
+  await page.getByLabel("Departure seats").selectOption("full");
+  const secondCard=page.getByRole("button",{name:/Bay photo tour/});
+  await expect(secondCard).toContainText("Full");
+  await page.screenshot({path:"artifacts/shared-capacity-calendar.png",animations:"disabled",fullPage:true});
+  await secondCard.click();
+  await expect(dialog(page).getByRole("heading",{name:"Bay photo tour",exact:true})).toBeVisible();
+  await dialog(page).getByRole("button",{name:"Close record",exact:true}).click();
+  const release=await page.request.post("/api/record",{data:{id:booking.id,kind:"reservation",title:booking.title,version:booking.version,status:"cancelled",data:{}}});
+  expect(release.ok(),await release.text()).toBeTruthy();
+  expect(await available()).toBe(2);
+  await page.getByRole("button",{name:"Refresh seat counts",exact:true}).click();
+  await expect(secondCard).toHaveCount(0);
+  await page.getByTestId("nav-departure").click();
+  await page.getByLabel("From date",{exact:true}).fill(date);
+  await page.getByLabel("Through date",{exact:true}).fill(date);
+  await page.getByLabel("Activity",{exact:false}).selectOption(activity.id);
+  await page.getByLabel("Departure seats").selectOption("open");
+  await expect(page.locator(".table-record").filter({hasText:"Bay photo tour"})).toContainText("2 seats left");
+});
+
+test("trend totals split booked travel, receipt dates, and incremental refunds",async ({page})=>{
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  const site=fixture.ids.site;
+  const put=async (row:Record<string,unknown>)=>{
+    const saved=must(await db.from("app_records").insert(row).select("id").single());
+    if(!saved)throw new Error("Synthetic record was not saved.");
+    return saved.id as string;
+  };
+  const day=(offset:number)=>new Date(Date.UTC(2027,3,10+offset,19)).toISOString();
+  const activity1=await put({kind:"activity",title:"Cove Paddling",status:"active",location_id:site,data:{destination:"Cove"}});
+  const activity2=await put({kind:"activity",title:"Estuary Hike",status:"active",location_id:site,data:{destination:"Estuary"}});
+  const slot=async (name:string,activity:string)=>put({kind:"departure",title:name,status:"open",location_id:site,starts_at:day(3),
+    ends_at:new Date(Date.parse(day(3))+3600000).toISOString(),data:{activity,capacity:5}});
+  const book=async (title:string,parent_id:string,amount_cents:number)=>put({kind:"reservation",title,status:"confirmed",location_id:site,
+    parent_id,customer_id:fixture.ids.member,starts_at:day(3),amount_cents,data:{quantity:2}});
+  const cove=await book("Cove family",await slot("Cove sunrise",activity1),20000);
+  await book("Estuary group",await slot("Estuary early walk",activity2),9000);
+  const pay=async (record_id:string,amount:number,offset:number)=>{
+    const payment=must(await db.from("app_payments").insert({record_id,amount,purpose:offset===0?"deposit":"balance",
+      currency:"usd",status:"paid",tender:"stripe",paid_at:day(offset)}).select("id").single());
+    if(!payment)throw new Error("Synthetic payment was not saved.");
+    return payment.id as string;
+  };
+  const deposit=await pay(cove,5000,0);
+  await pay(cove,15000,1);
+  const refund=async(event:string,value:number,at:number)=>must(await db.rpc("app_apply_payment",{
+    p_event_id:event,p_payment:deposit,p_category:"refund",p_amount:value,p_currency:"usd",
+    p_checkout:null,p_intent:null,p_subscription:null,p_occurred_at:Date.parse(day(at))/1000,
+  }));
+  const event1=randomUUID(),event2=randomUUID();
+  expect(await refund(event1,1000,2)).toBe("refunded");
+  expect(await refund(event2,2500,3)).toBe("refunded");
+  expect(await refund(event2,2500,3)).toBe("duplicate");
+  await signIn(page);
+  const path="/api/business-report?"+new URLSearchParams({from:"2027-04-10",through:"2027-04-13",location:site,group:"destination"});
+  const response=await page.request.get(path);
+  expect(response.ok(),await response.text()).toBeTruthy();
+  const report=await response.json();
+  const totals=Object.fromEntries(report.metrics.map(({label,value}:{label:string;value:number})=>[label,value]));
+  expect(totals).toMatchObject({"Confirmed bookings":2,"Seats offered":10,"Booked value":29000,"Receipts":20000,"Refunds":2500,"Net receipts":17500});
+  expect(report.trends).toEqual(expect.arrayContaining([
+    expect.objectContaining({period:"2027-04-10",group:"Cove",receipts:5000,refunds:0,booked:0}),
+    expect.objectContaining({period:"2027-04-12",group:"Cove",receipts:0,refunds:1000}),
+    expect.objectContaining({period:"2027-04-13",group:"Cove",booked:20000,refunds:1500,capacity:5}),
+    expect.objectContaining({period:"2027-04-13",group:"Estuary",booked:9000,refunds:0}),
+  ]));
+  await page.getByRole("button",{name:"Reports",exact:true}).click();
+  await page.getByLabel("From",{exact:true}).fill("2027-04-10");
+  await page.getByLabel("Through",{exact:true}).fill("2027-04-13");
+  await page.getByLabel("Group trends by").selectOption("destination");
+  await page.getByRole("button",{name:"Run report",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Trends by destination",exact:true})).toBeVisible();
+  await expect(page.getByRole("cell",{name:"Estuary",exact:true})).toBeVisible();
+  const download=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Download trend CSV",exact:true}).click();
+  expect((await download).suggestedFilename()).toBe("tour-trends.csv");
+  await page.screenshot({path:"artifacts/operations-report.png",animations:"disabled",fullPage:true});
+});

@@ -1,3 +1,4 @@
+import { departureSeats } from "./tour-availability";
 import { autoBalanceView } from "./tour-auto-balance";
 import { tourWaivers } from "./tour-waivers";
 import { acceptsTourBooking } from "./booking-window";
@@ -38,10 +39,7 @@ export async function publicCatalog() {
       .in("status",["open","active"]).order("starts_at",{ascending:true,nullsFirst:false}).limit(250);
     if (mode.futureOnly) query = query.gt("starts_at",new Date().toISOString());
     const rows = must(await query) as AppRecord[];
-    const seats = mode.catalog === "departure" && rows.length
-      ? must(await db.rpc("app_departure_availability",{p_departures:rows.map(({id}) => id)})) as {id:string;available:number}[]
-      : [];
-    const counts = new Map(seats.map(({id,available}) => [id,available]));
+    const counts = mode.catalog==="departure" ? await departureSeats(db,rows.map(row=>row.id)) : {};
     const activityIds = [...new Set(rows.map(row=>stringValue(row.data.activity)).filter(Boolean))];
     const activities = mode.catalog==="departure" && activityIds.length
       ? must(await db.from("app_records").select("*").in("id",activityIds)) as AppRecord[] : [];
@@ -49,11 +47,11 @@ export async function publicCatalog() {
     const clock = Date.now();
     const bookableRows = mode.catalog === "departure" ? rows.filter(row => {
       const activity = byActivity.get(stringValue(row.data.activity));
-      return counts.has(row.id) && !!activity && acceptsTourBooking(activity,row.starts_at,clock);
+      return counts[row.id]!==undefined && !!activity && acceptsTourBooking(activity,row.starts_at,clock);
     }) : rows;
     catalog[mode.key] = bookableRows.map((row) => ({
       id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at,description:stringValue(row.data.description) || null,
-      available:counts.get(row.id),
+      available:counts[row.id],
       amount_cents:row.amount_cents,detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
       ),pay_later:byActivity.get(stringValue(row.data.activity))?.data.allow_pay_later===true,

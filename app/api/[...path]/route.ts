@@ -1,4 +1,5 @@
 import { cancelAutoBalance,processTourAutoBalances } from "@/lib/tour-auto-balance";
+import { departureSeats } from "@/lib/tour-availability";
 import { businessReport } from "@/lib/business-report";
 import { signTourWaiver } from "@/lib/tour-waivers";
 import { guestBookingLink,guestMove,guestMoveChoices } from "@/lib/tour-guest";
@@ -9,11 +10,11 @@ import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleLinq, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
-import { paymentPurposes, type Profile } from "@/lib/model";
+import { isOperator,paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
-import { assertOperator, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
+import { assertOperator, assertReader, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -35,10 +36,19 @@ async function handleGet(request:Request, path:string[]) {
     case "workspace": {
       const profile = await actor();
       const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
-      return appResponse({profile,records,team,zone:defaultZone,mode:integrationsMode()});
+      const seats=isOperator(profile)?await departureSeats(admin(),records.filter(row=>row.kind==="departure"&&row.status==="open")
+        .map(row=>row.id)):{};
+      return appResponse({profile,records,team,seats,zone:defaultZone,mode:integrationsMode()});
     }
     case "tour/guest/move": return appResponse(await guestMoveChoices(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
+    case "tour/report-record": {
+      const profile=await actor();
+      assertOperator(profile);
+      const row=await recordById(admin(),parse(uuid,url.searchParams.get("id")));
+      assertReader(profile,row);
+      return appResponse(row);
+    }
     case "public":
       return appResponse(await publicCatalog());
     case "portal": {

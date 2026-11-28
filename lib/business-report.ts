@@ -1,82 +1,72 @@
 import { admin,must } from "./database";
-import { numberValue,stringValue,type AppRecord,type Profile } from "./model";
-import { assertOperator,defaultZone } from "./records";
+import { stringValue,type Profile } from "./model";
+import { assertOperator,assertReader,defaultZone,recordById } from "./records";
 import { z } from "zod";
 import { AppError,parse,toInstant,uuid } from "./validation";
 
-type Row={id:string;title:string;group:string;date:string;status:string;count:number|null;capacity:number|null;value:number;cash:number};
-type Metrics={label:string;value:number;money?:boolean}[];
-const kinds=["departure","reservation","coupon"];
-const paymentReport=true;
+type Measures={bookings:number;seats:number;capacity:number;booked:number;receipts:number;refunds:number};
+type Fact=Measures & {event_key:string;record_id:string;title:string;state:string;occurred_at:string;basis:string;
+  activity_id:string|null;trip:string;destination:string;coupon:string};
+type Detail=Fact & {date:string};
+type Trend=Measures & {period:string;group:string};
+const emptyMeasures={bookings:0,seats:0,capacity:0,booked:0,receipts:0,refunds:0};
+const measureKeys=Object.keys(emptyMeasures) as (keyof Measures)[];
+
 export async function businessReport(profile:Profile,query:URLSearchParams) {
   assertOperator(profile);
   const params=parse(z.object({from:z.iso.date(),through:z.iso.date(),location:uuid.or(z.literal("")).default(""),
-    detail:z.string().max(180).default("")}),Object.fromEntries(query));
+    detail:z.string().max(180).default(""),group:z.enum(["trip","destination"]).default("trip"),
+    bucket:z.enum(["day","month"]).default("day")}),Object.fromEntries(query));
   if(params.through<params.from || Date.parse(params.through)-Date.parse(params.from)>366*86400000)
     throw new AppError("Choose a range of up to 367 calendar days.");
-  const date=new Intl.DateTimeFormat("sv-SE",{timeZone:defaultZone,dateStyle:"short"});
-  const from=toInstant(params.from+"T00:00",defaultZone);
-  const end=new Date(Date.parse(params.through+"T00:00:00Z")+86400000).toISOString().slice(0,10);
-  const through=toInstant(end+"T00:00",defaultZone);
   const scope=profile.role==="staff" && profile.location_id ? profile.location_id : params.location;
   const db=admin();
-  let select=db.from("app_records").select("*").in("kind",kinds)
-    .or("and(starts_at.gte."+from+",starts_at.lt."+through+"),and(created_at.gte."+from+",created_at.lt."+through+"),and(updated_at.gte."+from+",updated_at.lt."+through+")")
-    .limit(1000);
-  if(scope) select=select.eq("location_id",scope);
-  const records=must(await select) as AppRecord[];
-  const ids=[...new Set(records.flatMap(row=>[row.parent_id,row.assignee_id,stringValue(row.data.activity),stringValue(row.data.instructor)].filter((id):id is string=>!!id)))];
-  const [settings]=await Promise.all([
-    ids.length?db.from("app_records").select("id,title,kind,data").in("kind",["activity","instructor","departure","session"]).in("id",ids).then(must):[],
-    ids.length?db.from("app_profiles").select("id,name").in("id",ids).then(must):[],
-  ]);
-  const recordIndex=new Map(records.map(row=>[row.id,row]));
-  const settingsIndex=new Map((settings??[]).map(row=>[row.id,row]));
-  const balances=new Map<string,number>();
-  const inside=(stamp:string|null)=>!!stamp && Date.parse(stamp)>=Date.parse(from) && Date.parse(stamp)<Date.parse(through);
-  const reportCash=paymentReport && ["owner","manager"].includes(profile.role);
-  if(reportCash) {
-    const paymentRows=must(await db.from("app_payments").select("record_id,amount,refunded").in("status",["paid","refunded"])
-      .gte("paid_at",from).lt("paid_at",through).limit(1000))??[];
-    const additionalIds=[...new Set(paymentRows.map(row=>row.record_id).filter(id=>!recordIndex.has(id)))];
-    for(let index=0;index<additionalIds.length;index+=125){
-      let query=db.from("app_records").select("*").in("id",additionalIds.slice(index,index+125)).in("kind",kinds);
-      if(scope) query=query.eq("location_id",scope);
-      for(const row of (must(await query)??[]) as AppRecord[]) recordIndex.set(row.id,row);
-    }
-    for(const row of paymentRows) if(recordIndex.has(row.record_id)) balances.set(row.record_id,(balances.get(row.record_id)??0)+row.amount-row.refunded);
+  let zone=defaultZone;
+  if(scope) {
+    const location=await recordById(db,scope);
+    assertReader(profile,location);
+    if(location.kind!=="location")throw new AppError("Choose a location.");
+    zone=stringValue(location.data.timezone)||zone;
   }
-  const rows:Row[]=[];
-  const metrics:Metrics=[];
-  const detail=params.detail.trim().toLowerCase();
-  const matches=(values:unknown[])=>!detail || values.some(value=>stringValue(value).toLowerCase().includes(detail));
-  const metricsSource=Array.from(recordIndex.values());
-  let sales=0,pax=0,capacity=0,cash=0,orders=0;
+  const format=new Intl.DateTimeFormat("sv-SE",{timeZone:zone,dateStyle:"short"});
+  const from=toInstant(params.from+"T00:00",zone);
+  const nextDay=new Date(Date.parse(params.through+"T00:00Z")+86400000).toISOString().slice(0,10);
+  const through=toInstant(nextDay+"T00:00",zone);
+  const reportCash=["owner","manager"].includes(profile.role);
+  const rows:Detail[]=[];
+  const totals={...emptyMeasures};
+  const trends=new Map<string,Trend>();
   const coupons=new Map<string,number>();
-  for(const row of metricsSource) {
-    if(row.kind==="coupon")continue;
-    const source=row.kind==="departure"?row:recordIndex.get(row.parent_id??"")??settingsIndex.get(row.parent_id??"");
-    const activity=settingsIndex.get(stringValue(source?.data.activity));
-    if(!matches([activity?.title,activity?.data.destination]))continue;
-    const receipt=balances.get(row.id)??0;
-    const travel=inside(row.starts_at) && !["draft","cancelled","archived","expired","pending","refunded","waitlisted"].includes(row.status);
-    if(!travel && !receipt)continue;
-    const count=row.kind==="reservation"&&travel?numberValue(row.data.quantity):null;
-    const slots=row.kind==="departure"&&travel?numberValue(row.data.capacity):null;
-    const value=row.kind==="reservation"&&travel?row.amount_cents:0;
-    if(count!==null) {
-      orders++;
-      const code=stringValue(row.data.coupon);
-      if(code)coupons.set(code,(coupons.get(code)??0)+1);
+  const filter=params.detail.trim().toLowerCase();
+  for(let offset=0;;offset+=500) {
+    const facts=must(await db.rpc("app_tour_report_rows",{p_location:scope||null,p_from:from,p_through:through,p_cash:reportCash})
+      .range(offset,offset+499)) as Fact[];
+    for(const fact of facts) {
+      if(filter && ![fact.trip,fact.destination].some(value=>value.toLowerCase().includes(filter)))continue;
+      const date=format.format(Date.parse(fact.occurred_at));
+      const period=params.bucket==="month"?date.slice(0,7):date;
+      const group=params.group==="trip"?fact.trip:fact.destination;
+      const groupId=params.group==="trip"?fact.activity_id||fact.trip:fact.destination;
+      const key=period+"|"+groupId;
+      const trend=trends.get(key)??{...emptyMeasures,period,group};
+      for(const measure of measureKeys) {
+        totals[measure]+=fact[measure];
+        trend[measure]+=fact[measure];
+      }
+      trends.set(key,trend);
+      if(fact.bookings&&fact.coupon)coupons.set(fact.coupon,(coupons.get(fact.coupon)??0)+1);
+      rows.push({...fact,date});
     }
-    sales+=value;pax+=count??0;capacity+=slots??0;cash+=receipt;
-    rows.push({id:row.id,title:row.title,date:date.format(new Date(row.starts_at??row.created_at)),status:row.status,
-      group:[activity?.title,activity?.data.destination,row.kind==="reservation"&&row.data.coupon?"Coupon "+row.data.coupon:null].filter(Boolean).join(" · "),count,capacity:slots,value,cash:receipt});
+    if(facts.length<500)break;
   }
-  metrics.push({label:"Confirmed bookings",value:orders},{label:"Seats booked",value:pax},{label:"Seats offered",value:capacity},
-    {label:"Booked value",value:sales,money:true});
+  const metrics:{label:string;value:number;money?:boolean}[]=[
+    {label:"Confirmed bookings",value:totals.bookings},{label:"Seats booked",value:totals.seats},
+    {label:"Seats offered",value:totals.capacity},{label:"Booked value",value:totals.booked,money:true},
+  ];
+  if(reportCash)metrics.push({label:"Receipts",value:totals.receipts,money:true},{label:"Refunds",value:totals.refunds,money:true},
+    {label:"Net receipts",value:totals.receipts-totals.refunds,money:true});
   for(const [code,used] of coupons)metrics.push({label:"Coupon "+code+" redemptions",value:used});
-  if(reportCash)metrics.push({label:"Net receipts",value:cash,money:true});
-  rows.sort((a,b)=>b.date.localeCompare(a.date)||a.title.localeCompare(b.title));
-  return {rows,metrics,scopeLimited:records.length>=1000,reportCash};
+  return {rows:rows.reverse(),metrics,trends:[...trends.values()].sort((a,b)=>a.period.localeCompare(b.period)||a.group.localeCompare(b.group)),
+    reportCash,group:params.group,zone};
 }
+export type TourBusinessReport=Awaited<ReturnType<typeof businessReport>>;
