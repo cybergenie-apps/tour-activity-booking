@@ -64,3 +64,28 @@ test("phone numbers normalize country codes for transactional consent", () => {
   assert.equal(e164("+44 20 7946 0018"),"+442079460018");
   assert.equal(e164("not a phone"),"");
 });
+
+test("rolling schedules retain local time and skip blackout dates", async () => {
+  const {rollingSlots} = await import("../lib/weekly-sessions");
+  const slots = rollingSlots({start:"2026-03-01T17:00:00Z",end:"2026-03-01T18:00:00Z",zone:"America/Los_Angeles",
+    today:"2026-03-01",from:"2026-03-01",days:22,cadence:"weekly",blackouts:["2026-03-15"]});
+  assert.deepEqual(slots.map(slot=>slot.day),["2026-03-08","2026-03-22"]);
+  assert.equal(slots[0].startsAt,"2026-03-08T16:00:00.000Z");
+});
+
+test("tour activity windows enforce both early and late booking limits", async () => {
+  const {acceptsTourBooking} = await import("../lib/booking-window");
+  const activity = {status:"active",data:{booking_cutoff_minutes:90,booking_advance_days:2}};
+  const now=Date.parse("2026-12-01T12:00:00Z");
+  assert.equal(acceptsTourBooking(activity,"2026-12-01T13:29:59Z",now),false);
+  assert.equal(acceptsTourBooking(activity,"2026-12-01T13:30:00Z",now),true);
+  assert.equal(acceptsTourBooking(activity,"2026-12-03T12:00:01Z",now),false);
+});
+
+test("traveler pricing accepts a mixed party and rejects duplicate tiers",async () => {
+  const {travelerLines}=await import("../lib/traveler-pricing");
+  const adult="3f8ababd-d76d-48f0-8a3d-00bf19303e83";
+  const child="81dd4e2f-b920-4510-955e-a74fcf80ea89";
+  assert.equal(travelerLines([adult+":2",child+":1"]).count,3);
+  assert.throws(()=>travelerLines([adult+":2",adult+":1"]),/each ticket tier once/);
+});

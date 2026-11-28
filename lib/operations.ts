@@ -1,4 +1,9 @@
+import { tourManifest } from "./tour-manifest";
+import { tourWaivers } from "./tour-waivers";
+import { processTourWaitlist } from "./tour-guest";
 import { createHash, randomUUID } from "node:crypto";
+import { queueUpcomingTourReminders } from "./tour-reminders";
+import { processRollingSchedules } from "./rolling-schedules";
 import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
 import { canView, isOperator, stringValue } from "./model";
@@ -30,7 +35,7 @@ export async function recordDetails(profile:Profile,id:string) {
     db.from("app_credit_uses").select("pass_id").eq("pass_id",id).eq("cycle",row.data.credit_cycle ?? 0),
   ]);
   return {files,events,messages:must(messageResult) as MessageRow[],
-    payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
+    participants:await tourWaivers(db,row),manifest:row.kind==="departure"?await tourManifest(db,row.id,profile):[],payments:must(paymentResult) as Charge[],creditsUsed:(must(creditResult) as unknown[]).length};
 }
 
 export async function teamDirectory(profile:Profile) {
@@ -140,7 +145,7 @@ export async function importRecords(kind:string,source:string,preview:boolean,pr
         const raw = row[field.key];
         if (raw === undefined || raw === "") continue;
         const value = raw.startsWith("'") && /^[=+\-@]/.test(raw.slice(1)) ? raw.slice(1) : raw;
-        data[field.key] = field.type === "lines" || field.type === "references" ? JSON.parse(value) as unknown : value;
+        data[field.key] = field.type === "lines" || field.type === "references" || field.type === "tiers" ? JSON.parse(value) as unknown : value;
       }
       const key = stableUuid("import:"+definition.slug+":"+kind+":"+(profile.location_id ?? "*")+":"+(row.import_key || JSON.stringify(row)));
       const exists = must(await db.from("app_records").select("id").eq("id",key).maybeSingle());
@@ -216,7 +221,7 @@ export async function processScheduledRecords() {
         body:"A balance is due on "+row.title+".",link:true,dedup:"invoice:"+row.id+":"+today});
     }
   }
-  return {expired:expired.length};
+  return {offered:await processTourWaitlist(),expired:expired.length,occurrences:await processRollingSchedules(),reminders:await queueUpcomingTourReminders()};
 }
 
 export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined) {

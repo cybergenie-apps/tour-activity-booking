@@ -14,16 +14,17 @@ type CatalogResponse = {
   options:{id:string;kind:string;activity:string;title:string;amount:number}[];
 };
 
-export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:string;pass?:string;defaultZone:string}) {
+export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initialMode?:string;initialOffer?:string;pass?:string;defaultZone:string}) {
   const router = useRouter();
   const [mode,setMode] = useState<Intake>(app.intake.find((item) => item.key === initialMode) ?? app.intake[0]);
   const [catalog,setCatalog] = useState<CatalogResponse|null>(null);
-  const [offer,setOffer] = useState("");
+  const [offer,setOffer] = useState(initialOffer ?? "");
   const [name,setName] = useState("");
   const [email,setEmail] = useState("");
   const [phone,setPhone] = useState("");
   const [consent,setConsent] = useState(false);
   const [waitlist,setWaitlist] = useState(true);
+  const [payLater,setPayLater]=useState(false);
   const [data,setData] = useState<Record<string,unknown>>({});
   const [file,setFile] = useState<File|null>(null);
   const [busy,setBusy] = useState(false);
@@ -41,7 +42,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
   const offers = catalog?.catalog[mode.key] ?? [];
   const selected = offers.find((item) => item.id === offer);
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
-  const soldOut = selected?.available === 0;
+  const soldOut = selected?.available === 0 && selected.detail.waitlist_available!==true;
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
   const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity)
     .map((item) => ({id:item.id,title:item.title+" · "+Money(item.amount)}));
@@ -54,7 +55,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
     try {
       const result = await requestJson<{portal:string}>("intake",{
         requestId:requestId.current,mode:mode.key,offer:offer || undefined,name,email,phone,smsConsent:consent,
-        data:withDefaults,waitlist,passToken:mode.pass ? pass : undefined,
+        data:withDefaults,waitlist,payLater:selected?.detail.pay_later===true && payLater,passToken:mode.pass ? pass : undefined,
       });
       if (file) {
         try { await sendFile(file,{token:result.portal.split("/").at(-1)}); }
@@ -95,7 +96,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
         {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
         {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}
           data-sold-out={item.available === 0 || undefined}>
-          <input type="radio" name="offer" value={item.id} checked={offer === item.id} required disabled={item.available === 0}
+          <input type="radio" name="offer" value={item.id} checked={offer === item.id} required disabled={item.available===0&&item.detail.waitlist_available!==true}
             onChange={() => {setOffer(item.id);setData({});requestId.current=null;setError("");}}/>
           <span><strong>{item.title}</strong>
             {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
@@ -103,7 +104,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
           <span className="offer-summary">
             {item.amount_cents ? <span className="offer-price">{Money(item.amount_cents)}</span> : null}
             {item.available !== undefined ? <small className="offer-availability">{item.available === 0
-              ? "Sold out" : item.available + (item.available === 1 ? " spot left" : " spots left")}</small> : null}
+              ? (item.detail.waitlist_available===true?"Full · join waitlist":"Sold out") : item.available + (item.available === 1 ? " spot left" : " spots left")}</small> : null}
           </span>
         </label>)}
       </fieldset>:null}
@@ -120,9 +121,11 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       <div className="form-grid">
         {fields.map((field) => <FieldInput key={field.key} timezone={timezone}
           field={field.key === "quantity" && selected?.available ? {...field,max:Math.min(field.max ?? 50,selected.available)} : field}
-          choices={field.key === "tier"||field.key === "addons" ? optionChoices(field.target ?? "") : undefined}
+          choices={field.key === "tier_lines"||field.key === "addons" ? optionChoices(field.target ?? "") : undefined}
           value={data[field.key] ?? defaultValue(field)} change={(value) => setData((previous) => ({...previous,[field.key]:value}))}/>)}
-        {mode.waitlist ? <label className="toggle-line wide"><input type="checkbox" checked={waitlist}
+        {selected?.detail.pay_later===true?<label className="toggle-line wide"><input type="checkbox" checked={payLater}
+          onChange={event=>setPayLater(event.target.checked)}/><span>Pay later</span></label>:null}
+        {mode.waitlist && selected?.detail.waitlist_available===true ? <label className="toggle-line wide"><input type="checkbox" checked={waitlist}
           onChange={(event) => setWaitlist(event.target.checked)}/><span>Join the waitlist if this time is full</span></label> : null}
         {mode.kind === "ticket" ? <label className="field wide"><span>Photo (optional)</span>
           <input type="file" aria-label="Photo (optional)" aria-describedby="ticket-photo-help" accept="image/png,image/jpeg,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)}/>
@@ -131,7 +134,7 @@ export function PublicRequest({initialMode,pass,defaultZone}:{initialMode?:strin
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
       <div className="actions">
         <button className="button primary" type="submit" disabled={busy || !!savedLink || !!mode.catalog && (!selected || soldOut)}>
-          {busy ? "Saving…" : mode.button}<Glyph name="right" size={17}/>
+          {busy ? "Saving…" : selected?.available===0&&selected.detail.waitlist_available===true?"Join waitlist":mode.button}<Glyph name="right" size={17}/>
         </button>
       </div>
     </form>

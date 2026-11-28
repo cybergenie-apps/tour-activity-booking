@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { TourTemplatePreview } from "./tour-template-preview";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
 import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
+import { OfflineReceipts } from "./offline-receipts";
 import { centsInput, fieldToDraft } from "@/lib/validation";
 import {
   defaultValue, displayDate, displayDetail, Failure, FieldInput, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status,
@@ -15,13 +17,15 @@ type Props = {
   onClose:()=>void;onSave:(row:AppRecord)=>Promise<void>;onConvert:(row:AppRecord,action:Conversion)=>void;
   onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
-type Details = {files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
+type Details = {participants?:PortalView["participants"];files:FileRow[];events:EventRow[];messages:MessageRow[];payments:Charge[];creditsUsed?:number;view?:PortalView};
 type Checkout = {payment:string;amount:number;mode:"demo" | "stripe";url:string|null};
 
 function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
   return {...Object.fromEntries(entity.fields.map((field) => [field.key,record?.data[field.key] !== undefined
     ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)])),...initial?.data};
 }
+
+import { EmbedSettings } from "./embed-settings";
 
 export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -175,6 +179,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
                       {description:item.title,quantity:1,price:centsInput(item.amount_cents)}]}));setPriceItem("");}}>
                   Add from price book</button></div></div>:null}
           </div>
+          {entity.key==="tour_template"?<TourTemplatePreview subject={data.subject} body={data.body}/>:null}
           {entity.fields.some((field)=>field.type==="datetime") ? <p className="muted">Times in {timeZone.replaceAll("_"," ")}.</p>:null}
         </form>: null}
         {!operator && record ? <dl className="read-grid">
@@ -184,6 +189,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         {record?.kind==="pass" && detail?.creditsUsed!==undefined ?
           <p className="notice">{detail.creditsUsed} class credits used{record.data.unlimited ? " · Unlimited pass" :
             " · "+Math.max(0,numberValue(record.data.credits)-detail.creditsUsed)+" remaining"}.</p>:null}
+        {record?.kind==="location" && operator ? <EmbedSettings location={record}/> : null}
         {record && entity.document && operator ? <Link className="button subtle" href={"/workspace/print?id="+id} target="_blank">
           <Glyph name="document" size={16}/> Open {entity.document.toLowerCase()}</Link>:null}
         {record && operator && entity.conversion?.some((item)=>item.when.includes(record.status)) ?
@@ -196,6 +202,10 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
         </div></section>:null}
       </>:null}
       {tab==="activity" && id ? <>
+        {detail?.participants?.length?<section><h3>Participant waivers</h3>
+          {detail.participants.map(slot=><div className="feed-item" key={slot.position}>
+            <span>{slot.participant||"Participant "+slot.position}</span><span>{slot.signer?"Signed by "+slot.signer:"Outstanding"}</span>
+          </div>)}</section>:null}
         <section>
           <div className="section-heading"><div><h3>Activity</h3><p>Recent updates to this item.</p></div></div>
           {detail?.events.length ? <ol className="timeline">{detail.events.map((event)=><li key={event.id}>
@@ -220,6 +230,11 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             {share ? <Link className="button subtle" href={share} target="_blank">Open customer link</Link>:null}</div>
           {share ? <input aria-label="Customer link" className="share-url" readOnly value={share}/>:null}
         </section>
+        {["owner","manager"].includes(profile.role) && ["invoice","sale","pass","reservation"].includes(record.kind) &&
+          ((record.kind !== "pass" || record.data.period === "once") || detail?.payments.some(payment => payment.tender && payment.tender !== "stripe"))
+          ? <OfflineReceipts record={record} payments={detail?.payments ?? []} zone={timeZone}
+              canCollect={allowedPayments(entity,record).length > 0 && (record.kind !== "pass" || record.data.period === "once")}
+              onSaved={async updated => { await updateDetails(); await onSave(updated); }}/> : null}
         {entity.payments?.length ? <section className="pad-divider">
           <h3>Payments</h3>
           <div className="totals"><div><span>Total</span><strong>{Money(record.amount_cents)}</strong></div>
@@ -233,7 +248,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
           {detail?.payments.length ? <ul className="payment-list">{detail.payments.map((item)=><li key={item.id}>
             <span>{labelFor(item.purpose)} · {Money(item.amount)}{item.refunded ? " · refunded "+Money(item.refunded):""}</span>
             <Status value={item.status}/>
-            {["owner","manager"].includes(profile.role) && ["paid","issue"].includes(item.status) && item.provider_intent && item.refunded<item.amount ?
+            {["owner","manager"].includes(profile.role) && ["paid","issue"].includes(item.status) && (item.tender ?? "stripe")==="stripe" && item.provider_intent && item.refunded<item.amount ?
               <button className="button small subtle" onClick={()=>{setRefund(item.id);setRefundAmount("");}}>Refund</button>:null}
           </li>)}</ul>:null}
           {subscribed && record.kind==="pass" && record.status!=="ended" && ["owner","manager"].includes(profile.role) ? <div className="actions">

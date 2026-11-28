@@ -13,6 +13,7 @@ export default function Home() {
         <p className="lede">{definition.summary}</p>
         <div className="actions">
           <Link className="button primary" href="/request">{definition.intake[0].label}<Glyph name="right"/></Link>
+          <Link className="button subtle" href="/trips">Explore trips</Link>
           <Link className="button subtle" href="/workspace">Open workspace</Link>
         </div>
       </div>

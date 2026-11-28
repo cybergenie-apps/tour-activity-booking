@@ -2,7 +2,7 @@
 
 import type { Field, AppRecord, Profile, LineItem } from "@/lib/model";
 import { centsInput, localInput } from "@/lib/validation";
-import { labelFor, numberValue } from "@/lib/model";
+import { labelFor, numberValue, valueArray } from "@/lib/model";
 import {
   Activity, Archive, ArrowDownToLine, ArrowLeft, ArrowRight, Bell, CalendarDays, Check, ChevronDown, ChevronRight,
   Clock3, ClipboardList, CreditCard, FileText, Grid2X2, Inbox, LayoutDashboard, MapPin, Menu, Package, Plus, Repeat2,
@@ -127,6 +127,21 @@ export function FieldInput({field,value,change,records,people,choices,timezone,p
     </fieldset>;
   }
 
+  if (field.type==="tiers") {
+    const selected=valueArray(value);
+    const options=choices ?? (records??[]).filter(row=>row.kind==="ticket_tier" && row.status==="active")
+      .map(row=>({id:row.id,title:row.title+" · "+Money(row.amount_cents)}));
+    return options.length?<fieldset className="field wide"><legend>{field.label}</legend>
+      <small>Leave all counts at zero to use the departure price and party size.</small>
+      <div className="form-grid">{options.map(option=>{
+        const amount=Number(selected.find(item=>item.startsWith(option.id+":"))?.split(":")[1]??0);
+        return <label key={option.id} className="field"><span>{option.title}</span>
+          <input type="number" min="0" max="50" value={amount} onChange={event=>{
+            const other=selected.filter(item=>!item.startsWith(option.id+":"));
+            change(Number(event.target.value)>0?[...other,option.id+":"+event.target.value]:other);
+          }}/></label>;
+      })}</div></fieldset>:null;
+  }
   if (field.type === "lines") return <div className="field wide">
     <span className="field-label">{field.label}</span><LineItems id={id} value={value} change={change}/>
   </div>;
@@ -171,7 +186,7 @@ export function lineItems(value:unknown):LineItem[] {
 }
 
 export function defaultValue(field:Field) {
-  if (field.type === "references" || field.type === "lines") return [];
+  if (field.type === "references" || field.type === "lines" || field.type==="tiers") return [];
   if (field.type === "money") return centsInput(numberValue(field.default));
   return field.default ?? "";
 }

@@ -1,3 +1,6 @@
+import { autoBalanceView } from "./tour-auto-balance";
+import { tourWaivers } from "./tour-waivers";
+import { acceptsTourBooking } from "./booking-window";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { labelFor, numberValue, stringValue } from "./model";
@@ -39,13 +42,22 @@ export async function publicCatalog() {
       ? must(await db.rpc("app_departure_availability",{p_departures:rows.map(({id}) => id)})) as {id:string;available:number}[]
       : [];
     const counts = new Map(seats.map(({id,available}) => [id,available]));
-    const bookableRows = mode.catalog === "departure" ? rows.filter(({id}) => counts.has(id)) : rows;
+    const activityIds = [...new Set(rows.map(row=>stringValue(row.data.activity)).filter(Boolean))];
+    const activities = mode.catalog==="departure" && activityIds.length
+      ? must(await db.from("app_records").select("*").in("id",activityIds)) as AppRecord[] : [];
+    const byActivity = new Map(activities.map(row=>[row.id,row]));
+    const clock = Date.now();
+    const bookableRows = mode.catalog === "departure" ? rows.filter(row => {
+      const activity = byActivity.get(stringValue(row.data.activity));
+      return counts.has(row.id) && !!activity && acceptsTourBooking(activity,row.starts_at,clock);
+    }) : rows;
     catalog[mode.key] = bookableRows.map((row) => ({
       id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at,description:stringValue(row.data.description) || null,
       available:counts.get(row.id),
-      amount_cents:row.amount_cents,detail:Object.fromEntries(
+      amount_cents:row.amount_cents,detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
-      ),
+      ),pay_later:byActivity.get(stringValue(row.data.activity))?.data.allow_pay_later===true,
+        waitlist_available:byActivity.get(stringValue(row.data.activity))?.data.auto_waitlist===true},
     }));
   }
   const options: {id:string; kind:string; activity:string; title:string; amount:number}[] = [];
@@ -89,6 +101,9 @@ export async function submitIntake(input: IntakeInput) {
   const mode = modeFor(input.mode);
   const entity = entityFor(mode.kind);
   const data = Object.fromEntries(Object.entries(input.data).filter(([key]) => mode.fields.includes(key)));
+  let deferPayment=false;
+  let allowWaitlist=false;
+  let waiverRevision:string|undefined;
   const offer = input.offer ? await recordById(db,input.offer) : null;
   if (mode.catalog && (!offer || !publicRow(offer,mode))) {
     throw new AppError("Choose an available option from this list.",409,"OFFER");
@@ -106,16 +121,21 @@ export async function submitIntake(input: IntakeInput) {
   }
   if (mode.kind === "reservation" && offer) {
     const activity = await recordById(db,stringValue(offer.data.activity));
+    if(input.payLater && activity.data.allow_pay_later!==true) throw new AppError("Pay Later is unavailable for this trip.");
+    deferPayment=input.payLater;
+    allowWaitlist=activity.data.auto_waitlist===true;
     if (activity.status !== "active") throw new AppError("This activity is no longer available.",409);
     if (activity.data.waiver) {
       const waiver = await recordById(db,stringValue(activity.data.waiver));
       if (waiver.kind === "waiver" && waiver.status === "active") {
         data.waiver_text = waiver.data.body;
         data.waiver_required = waiver.data.required === true;
+        waiverRevision=waiver.id+":"+waiver.version;
       }
     }
     if (activity.data.terms) data.guest_notes = [data.guest_notes, activity.data.terms].filter(Boolean).join("\n\n");
-    const optionIds = [data.tier,...(Array.isArray(data.addons) ? data.addons : [])]
+    const tierIds=Array.isArray(data.tier_lines)?data.tier_lines.map(value=>typeof value==="string"?value.split(":")[0]:""):[];
+    const optionIds = [...tierIds,...(Array.isArray(data.addons) ? data.addons : [])]
       .filter((item): item is string => typeof item === "string" && item.length > 0);
     for (const id of optionIds) {
       const item = await recordById(db,id);
@@ -136,7 +156,7 @@ export async function submitIntake(input: IntakeInput) {
     if (!stringValue(data.description)) throw new AppError("Describe the maintenance issue.");
   }
 
-  let status = mode.status;
+  let status = deferPayment?"confirmed":mode.status;
   if (mode.pass && input.passToken) {
     const pass = await portalRecord(db,input.passToken);
     if (pass.kind !== "pass" || pass.status !== "active" || !pass.customer_id) throw new AppError("This pass is not active.");
@@ -158,7 +178,10 @@ export async function submitIntake(input: IntakeInput) {
   if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
   const run = async (nextStatus: string) => {
-    const prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
+    let prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
+    if(mode.kind==="reservation" && !prepared.row.amount_cents && nextStatus==="pending")
+      prepared=await prepareRecord(db,{id:prepared.row.id,kind:mode.kind,title,status:"confirmed",data});
+    if(waiverRevision) prepared.row.data.waiver_template=waiverRevision;
     return first(must(await db.rpc("app_create_intake",{
       p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
@@ -169,7 +192,7 @@ export async function submitIntake(input: IntakeInput) {
   try {
     row = await run(status);
   } catch (error) {
-    if (mode.waitlist && input.waitlist && error instanceof AppError && error.code === "CAPACITY") {
+    if (mode.waitlist && allowWaitlist && input.waitlist && error instanceof AppError && error.code === "CAPACITY") {
       row = await run("waitlisted");
     } else throw error;
   }
@@ -196,6 +219,8 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   }
   data.timezone = row.data.timezone ?? null;
   data.payment_status = row.data.payment_status ?? null;
+  data.balance_due_at = row.data.balance_due_at ?? null;
+  if (row.kind==="reservation") data.traveler_summary=row.data.traveler_summary ?? [];
   return {
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,
@@ -203,15 +228,16 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
     canAccept:!expired && entity.guestAccept?.from === row.status &&
       (!row.data.valid_until || stringValue(row.data.valid_until) >= new Date().toISOString().slice(0,10)),
     canCancel:!expired && !!entity.guestCancel?.includes(row.status),
-    canMessage:["reservation","ticket","event","inquiry","request","enrollment"].includes(row.kind) &&
+    canMessage:["reservation","ticket","event","inquiry","enquiry","request","enrollment"].includes(row.kind) &&
       !["cancelled","refunded","closed","completed","expired"].includes(row.status),
-    canWaive:row.kind === "reservation" && ["pending","confirmed"].includes(row.status) &&
-      !!row.data.waiver_text && !row.data.waiver_signed && !expired,
+    canWaive:false,
+    participants:await tourWaivers(db,row),
+    autoBalance:await autoBalanceView(row),
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),
   };
 }
 
-export async function portalAction(token: string, command: "accept"|"cancel"|"waiver"|"message", text: string) {
+export async function portalAction(token: string, command: "accept"|"cancel"|"message", text: string) {
   const db = admin();
   const row = await portalRecord(db,token);
   const entity = entityFor(row.kind);
@@ -233,14 +259,6 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"wa
     prepared.row.data.signed_at = new Date().toISOString();
     await writePrepared(db,prepared,undefined,{origin:"guest",signature:text});
     return {message:labelFor(entity.guestAccept!.to) + "."};
-  }
-  if (command === "waiver" && view.canWaive && text.trim()) {
-    const prepared = await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,
-      data:{waiver_signed:true}},row);
-    prepared.row.data.waiver_name = text;
-    prepared.row.data.waiver_at = new Date().toISOString();
-    await writePrepared(db,prepared,undefined,{origin:"guest",waiver:text});
-    return {message:"Waiver recorded."};
   }
   if (command === "cancel" && view.canCancel) {
     const status = entity.states.includes("cancelled") ? "cancelled" : "archived";

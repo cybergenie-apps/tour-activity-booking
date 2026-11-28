@@ -34,6 +34,7 @@ export const intakeSchema = z.object({
   phone: z.string().trim().max(40).default(""),
   smsConsent: z.boolean().default(false),
   waitlist: z.boolean().default(false),
+  payLater:z.boolean().default(false),
   passToken: z.string().max(150).optional(),
 });
 export type IntakeInput = z.infer<typeof intakeSchema>;
@@ -122,6 +123,7 @@ function parseLineItems(input: unknown): LineItem[] {
 }
 
 function inputForField(field: Field, value: unknown, zone: string) {
+  if (field.type==="tiers") return parse(z.array(z.string().regex(/^[0-9a-f-]{36}:[1-9][0-9]?$/i)).max(12),value??[]);
   if (field.type === "toggle") return value === true || value === "true";
   if (field.type === "references") return [...new Set(parse(z.array(uuid).max(30), value ?? []))];
   if (field.type === "lines") return parseLineItems(value ?? []);

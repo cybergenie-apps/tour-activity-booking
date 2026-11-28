@@ -11,6 +11,7 @@ const app:AppDefinition = definition;
 
 export function PrintRecord({id}:{id:string}) {
   const [rows,setRows] = useState<AppRecord[]>([]);
+  const [manifest,setManifest]=useState<{reservation_id:string;position:number;participant:string;signer:string}[]>([]);
   const [error,setError] = useState("");
   useEffect(() => {
     let current = true;
@@ -18,6 +19,10 @@ export function PrintRecord({id}:{id:string}) {
       if (!isOperator(profile)) throw new Error("Sign in as staff to view this document.");
       if (!records.some((row)=>row.id===id)) throw new Error("The document could not be found.");
       if(current)setRows(records);
+      if(records.some(row=>row.id===id&&row.kind==="departure")) {
+        requestJson<{manifest:{reservation_id:string;position:number;participant:string;signer:string}[]}>("record?id="+id).then(result=>{if(current)setManifest(result.manifest);})
+          .catch(error=>{if(current)setError(messageOf(error));});
+      }
     }).catch((error)=>{if(current)setError(messageOf(error));});
     return ()=>{current=false;};
   },[id]);
@@ -55,7 +60,12 @@ export function PrintRecord({id}:{id:string}) {
         <table><thead><tr><th>Item</th><th>Customer or assignee</th><th>Status</th>
           {entity?.document==="Manifest"?<><th>Guests</th><th>Waiver</th></>:null}</tr></thead>
           <tbody>{related.map((row)=><tr key={row.id}><td>{row.title}</td><td>{rows.find((item)=>item.id===row.customer_id)?.title ?? "—"}</td><td>{row.status}</td>
-            {entity?.document==="Manifest"?<><td>{String(row.data.quantity ?? 1)}</td><td>{row.data.waiver_signed?"Signed":row.data.waiver_required?"Required":"Optional"}</td></>:null}
+            {entity?.document==="Manifest"?<><td>{String(row.data.quantity??1)}</td><td>
+              {row.data.waiver_text?((Number(row.data.participants_signed_count??0)>=Number(row.data.quantity??1))?
+                "Signed":String(row.data.participants_signed_count??0)+" of "+String(row.data.quantity??1)+" signed"):"No waiver"}
+              {manifest.filter(item=>item.reservation_id===row.id).map(item=><small key={item.position} className="manifest-signature">
+                {item.position}. {item.participant} · Signed by {item.signer}</small>)}
+            </td></>:null}
           </tr>)}</tbody></table></>:null}
     </article>}
   </main>;

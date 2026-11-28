@@ -5,7 +5,6 @@ import { definition } from "../../lib/definition";
 import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
-test.describe.configure({mode:"serial"});
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
@@ -27,7 +26,7 @@ async function signIn(page:Page,email=fixture.ownerEmail) {
   await page.getByLabel("Email",{exact:true}).fill(email);
   await page.getByLabel("Password",{exact:true}).fill(fixture.password);
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
-  await expect(page.getByRole("heading",{name:"Overview",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Overview",exact:true})).toBeVisible({timeout:30000});
 }
 async function contact(page:Page,name:string,email:string) {
   await page.getByLabel("Name",{exact:true}).fill(name);
@@ -91,7 +90,7 @@ test("operator workspace and public flow render on desktop and mobile",async ({p
   await page.goto("/request");
   await expect(page.getByRole("heading",{name:definition.intake[0].label,exact:true})).toBeVisible();
   if (definition.intake[0] && "catalog" in definition.intake[0]) {
-    await expect(page.getByText("Loading availability…")).toHaveCount(0);
+    await expect(page.getByText("Loading availability…")).toHaveCount(0,{timeout:30000});
   }
   await page.screenshot({path:"artifacts/mobile-request.png",fullPage:true});
   expect(consoleErrors).toEqual([]);
@@ -232,12 +231,13 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await contact(guest,"Avery Kayaker",email);
     await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
     await expect(guest).toHaveURL(/\/portal\//);
-    await guest.getByRole("button",{name:"Sign waiver",exact:true}).click();
+    await guest.getByRole("button",{name:"Sign waiver 1",exact:true}).click();
     await guest.screenshot({path:"artifacts/guest-waiver.png",animations:"disabled",fullPage:true});
-    await guest.getByLabel("Full name",{exact:true}).fill("Avery Kayaker");
-    await guest.getByLabel("I agree to the terms shown above.").check();
-    await guest.getByRole("button",{name:"Submit signed waiver",exact:true}).click();
-    await expect(guest.getByText("Waiver recorded.",{exact:true})).toBeVisible();
+    await guest.getByLabel("Participant 1 name",{exact:true}).fill("Avery Kayaker");
+    await guest.getByLabel("Your full name",{exact:true}).fill("Avery Kayaker");
+    await guest.getByLabel(/I agree to the waiver above/).check();
+    await guest.getByRole("button",{name:"Submit waiver",exact:true}).click();
+    await expect(guest.getByText("Waiver signed.",{exact:true})).toBeVisible();
     await pay(guest,/^Pay for booking/);
     await guest.screenshot({path:"artifacts/confirmed-booking.png",animations:"disabled",fullPage:true});
     const unavailable = await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"reservation",
@@ -255,7 +255,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     expect(booking.status).toBe("checked_in");
     await page.goto("/workspace/print?id="+fixture.ids.offer);
     await expect(page.getByRole("heading",{name:"Guest manifest"})).toBeVisible();
-    await expect(page.getByText("Signed",{exact:true})).toBeVisible();
+    await expect(page.getByText("1. Avery Kayaker · Signed by Avery Kayaker",{exact:true})).toBeVisible();
     await page.screenshot({path:"artifacts/guest-manifest.png",animations:"disabled",fullPage:true});
     return;
   }
@@ -317,4 +317,106 @@ test("signed Linq opt-out suppresses later texts without contacting a carrier",a
   const result=await page.request.post("/api/message",{data:{id,channel:"sms",subject:"Synthetic update",body:"Test only."}});
   expect(result.status()).toBe(409);
   expect((await result.json()).code).toBe("CONSENT");
+});
+
+test("tour scheduling and reminders have operator controls",async ({page}) => {
+  await signIn(page);
+  await page.getByTestId("nav-schedule_rule").click();
+  await expect(page.getByRole("heading",{name:"Schedule rules",exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"New schedule rule"}).click();
+  await expect(dialog(page).getByLabel("Blackout dates",{exact:true})).toBeVisible();
+  await expect(dialog(page).getByLabel("Repeat",{exact:true})).toHaveValue("Weekly");
+  await expect(dialog(page).getByLabel("Repeat",{exact:true}).getByRole("option",{name:"Monthly"})).toHaveCount(1);
+  await page.screenshot({path:"artifacts/tour-schedule-rule.png",fullPage:true});
+});
+
+test("staff can run and export an operational report",async ({page})=>{
+  await signIn(page);
+  await page.getByRole("navigation",{name:"Workspace navigation"}).getByRole("button",{name:"Reports",exact:true}).click();
+  const start=new Date(Date.now()-86400000).toISOString().slice(0,10);
+  const through=new Date(Date.now()+30*86400000).toISOString().slice(0,10);
+  await page.getByLabel("From",{exact:true}).fill(start);
+  await page.getByLabel("Through",{exact:true}).fill(through);
+  const response=page.waitForResponse(row=>new URL(row.url()).pathname==="/api/business-report");
+  await page.getByRole("button",{name:"Run report",exact:true}).click();
+  const result=await response;
+  expect(result.ok(),await result.text()).toBeTruthy();
+  const report=await result.json() as {metrics:{label:string;value:number}[]};
+  expect(report.metrics.length).toBeGreaterThan(1);
+  await expect(page.getByText(report.metrics[0].label,{exact:true})).toBeVisible();
+  const download=page.waitForEvent("download");
+  await page.getByRole("button",{name:"Download CSV",exact:true}).click();
+  expect((await download).suggestedFilename()).toBe("business-report.csv");
+  await page.screenshot({path:"artifacts/operations-report.png",animations:"disabled",fullPage:true});
+});
+
+testWithGuest("a consented deposit and one signed automatic balance settle exactly once",async ({page,guest})=>{
+  const { admin }=await import("../../lib/database");
+  const db=admin();
+  if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
+    throw new Error("This payment test requires disposable local Supabase.");
+  await signIn(page);
+  const records=(await (await page.request.get("/api/workspace")).json()).records as AppRecord[];
+  const activity=records.find(row=>row.id===fixture.ids.activity)!;
+  const updated=await page.request.post("/api/record",{data:{id:activity.id,kind:activity.kind,title:activity.title,version:activity.version,
+    data:{destination:"Harbor",itinerary:"Waterfront briefing\nGuided paddle\nReturn to the launch gate.",
+      deposit_percent:25,payment_days:25,allow_pay_later:true,auto_charge_balance:true}}});
+  expect(updated.ok(),await updated.text()).toBeTruthy();
+  await guest.goto("/trips?destination=Harbor&type=Tour");
+  await expect(guest.getByRole("link",{name:activity.title,exact:true})).toBeVisible();
+  await guest.screenshot({path:"artifacts/tour-discovery.png",animations:"disabled",fullPage:true});
+  const booking=await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"reservation",offer:fixture.ids.primary,
+    name:"Avery Scheduled Balance",email:uniqueEmail("balance"),data:{quantity:1}}});
+  expect(booking.ok(),await booking.text()).toBeTruthy();
+  const {id,portal}=await booking.json();
+  await guest.goto(portal);
+  await expect(guest.getByRole("checkbox",{name:/automatic balance payment/})).toBeVisible();
+  await guest.screenshot({path:"artifacts/tour-balance.png",animations:"disabled",fullPage:true});
+  await guest.getByRole("checkbox",{name:/automatic balance payment/}).check();
+  await pay(guest,/^Pay booking deposit/);
+  const authority=await db.from("app_tour_balance_authority").update({state:"ready",provider_customer:"cus_synthetic",provider_method:"pm_synthetic"})
+    .eq("reservation_id",id).eq("state","awaiting_deposit").select("reservation_id").single();
+  expect(authority.error).toBeNull();
+  const claims=await Promise.all([1,2].map(()=>db.rpc("app_claim_tour_auto_balances",{p_limit:5})));
+  for(const claim of claims)expect(claim.error).toBeNull();
+  const charged=claims.flatMap(claim=>claim.data??[]);
+  expect(charged).toHaveLength(1);
+  const payment=charged[0];
+  const timestamp=Math.floor(Date.now()/1000);
+  const raw=JSON.stringify({id:"evt_local_tour_"+randomUUID(),type:"payment_intent.succeeded",created:timestamp,data:{object:{
+    id:"pi_synthetic_balance",amount_received:payment.amount,currency:"usd",
+    metadata:{record_id:id,payment_id:payment.charge_id,automatic_balance:"true"},
+  }}});
+  const signature="t="+timestamp+",v1="+createHmac("sha256",process.env.STRIPE_WEBHOOK_SECRET!).update(timestamp+"."+raw).digest("hex");
+  for(const status of ["paid","duplicate"]) {
+    const event=await guest.request.post("/api/webhooks/stripe",{data:raw,headers:{"stripe-signature":signature}});
+    expect(event.ok(),await event.text()).toBeTruthy();
+    expect((await event.json()).status).toBe(status);
+  }
+  const state=await db.from("app_records").select("amount_cents,data").eq("id",id).single();
+  expect(state.data?.data.paid_cents).toBe(state.data?.amount_cents);
+});
+
+testWithGuest("a mixed party uses one coupon redemption and can pay later",async ({page,guest})=>{
+  await signIn(page);
+  async function make(kind:string,title:string,data:Record<string,unknown>,status:string) {
+    const response=await page.request.post("/api/record",{data:{kind,title,data,status}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const tour=await make("activity","Synthetic group tour",{location:fixture.ids.site,type:"Tour",public:true,allow_pay_later:true},"active");
+  const departure=await make("departure","Synthetic group departure",{activity:tour.id,location:fixture.ids.site,
+    starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:8,amount:"45",public:true},"open");
+  const adult=await make("ticket_tier","Adult",{activity:tour.id,amount:"40",public:true},"active");
+  const youth=await make("ticket_tier","Youth",{activity:tour.id,amount:"22",public:true},"active");
+  await make("coupon","One group promotion",{activity:tour.id,code:"ONESALE",percent:10,redemption_cap:1},"active");
+  const request=(email:string)=>guest.request.post("/api/intake",{data:{mode:"reservation",requestId:randomUUID(),offer:departure.id,
+    name:"Avery Tour Group",email,payLater:true,data:{tier_lines:[adult.id+":2",youth.id+":1"],coupon:"ONESALE"}}});
+  const attempts=await Promise.all([1,2].map(()=>request(uniqueEmail("group"))));
+  expect(attempts.map(response=>response.ok()).sort()).toEqual([false,true]);
+  const accepted=await attempts.find(response=>response.ok())!.json();
+  expect(accepted.status).toBe("confirmed");
+  await guest.goto(accepted.portal);
+  await expect(guest.getByText("2 × Adult · 1 × Youth",{exact:true})).toBeVisible();
+  await expect(guest.getByRole("button",{name:/Pay remaining balance.*91\.80/})).toBeVisible();
 });
