@@ -1,5 +1,10 @@
+import { cancelAutoBalance,processTourAutoBalances } from "@/lib/tour-auto-balance";
+import { businessReport } from "@/lib/business-report";
+import { signTourWaiver } from "@/lib/tour-waivers";
+import { guestBookingLink,guestMove,guestMoveChoices } from "@/lib/tour-guest";
 import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
+import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
@@ -16,7 +21,7 @@ export const maxDuration = 60;
 
 type Context = {params:Promise<{path:string[]}>};
 const token = z.string().min(32).max(128);
-const checkoutSchema = z.object({id:uuid.optional(),token:token.optional(),purpose:z.enum(paymentPurposes)});
+const checkoutSchema = z.object({id:uuid.optional(),token:token.optional(),purpose:z.enum(paymentPurposes),saveMethod:z.boolean().default(false)});
 const completeSchema = z.object({id:uuid.optional(),token:token.optional(),payment:uuid});
 const readToken = (url:URL) => parse(token,url.searchParams.get("token"));
 
@@ -32,6 +37,8 @@ async function handleGet(request:Request, path:string[]) {
       const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
       return appResponse({profile,records,team,zone:defaultZone,mode:integrationsMode()});
     }
+    case "tour/guest/move": return appResponse(await guestMoveChoices(await actor(),parse(uuid,url.searchParams.get("id"))));
+    case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
     case "public":
       return appResponse(await publicCatalog());
     case "portal": {
@@ -55,7 +62,7 @@ async function handleGet(request:Request, path:string[]) {
         throw new AppError("Missing cron authorization.",401);
       }
       const records = await processScheduledRecords();
-      return appResponse({...records,...await processMessages()});
+      return appResponse({...records,automaticBalance:await processTourAutoBalances(),...await processMessages()});
     }
     default: return appResponse({error:"This route is not available."},404);
   }
@@ -130,7 +137,7 @@ async function handlePost(request:Request, path:string[]) {
     return appResponse(saved,201);
   }
   if (action === "portal") {
-    const body = parse(z.object({token,command:z.enum(["accept","cancel","waiver","message"]),
+    const body = parse(z.object({token,command:z.enum(["accept","cancel","message"]),
       text:z.string().trim().max(1500).default("")}),input);
     if (["accept","waiver"].includes(body.command) && (body.text.length < 2 || body.text.length > 120)) {
       throw new AppError("Enter your full name to sign.");
@@ -150,8 +157,12 @@ async function handlePost(request:Request, path:string[]) {
       command:z.enum(["portal","pause","resume","cancel"])}),input);
     return appResponse(await manageSubscription(body,await permitCheckout(body)));
   }
+  if(action==="tour/auto-balance/cancel") return appResponse(await cancelAutoBalance(parse(z.object({token}),input).token));
+  if(action==="tour/waiver") return appResponse(await signTourWaiver(input));
   const profile = await actor();
   switch (action) {
+    case "tour/guest/item": return appResponse(await guestBookingLink(profile,parse(z.object({id:uuid}),input).id));
+    case "tour/guest/move": return appResponse(await guestMove(profile,input));
     case "record": {
       const body = parse(draftSchema,input);
       const previous = body.id ? await recordById(admin(),body.id) : undefined;
@@ -178,6 +189,8 @@ async function handlePost(request:Request, path:string[]) {
       const body = parse(z.object({kind:z.string(),csv:z.string().max(60000),preview:z.boolean()}),input);
       return appResponse(await importRecords(body.kind,body.csv,body.preview,profile));
     }
+    case "payments/offline": return appResponse(await offlinePayment(input,profile),201);
+    case "payments/offline/reverse": return appResponse(await reverseOfflinePayment(input,profile));
     case "payments/refund": {
       const body = parse(z.object({id:uuid,payment:uuid,amount:z.number().int().positive().optional()}),input);
       return appResponse(await refundPayment(await recordById(admin(),body.id),body.payment,body.amount,profile));

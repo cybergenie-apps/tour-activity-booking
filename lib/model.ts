@@ -63,6 +63,9 @@ export type MessageRow = {
   last_error: string | null;
   provider_id: string | null;
   attempts: number;
+  template_revision?:string|null;
+  expected_start?: string | null;
+  message_type?:"reminder"|"waitlist"|"move"|"balance"|"confirmation"|"cancellation"|"automatic_fallback"|null;
 };
 export type Charge = {
   id: string;
@@ -76,7 +79,11 @@ export type Charge = {
   provider_intent: string | null;
   provider_subscription: string | null;
   checkout_url: string | null;
+  checkout_opt_in?:boolean;
+  automatic_balance?:boolean;
   refunded: number;
+  tender?: "stripe"|"cash"|"check"|"bank"|"other";
+  reference?: string | null;
   created_at: string;
   paid_at: string | null;
 };
@@ -88,7 +95,7 @@ export type Field = {
   key: string;
   label: string;
   type: "text" | "textarea" | "email" | "phone" | "date" | "datetime" | "integer" |
-    "money" | "percent" | "toggle" | "select" | "reference" | "references" | "person" | "lines";
+    "money" | "percent" | "toggle" | "select" | "reference" | "references" | "person" | "lines" | "tiers";
   required?: boolean;
   choices?: readonly string[];
   target?: string;
@@ -206,6 +213,8 @@ export type PortalView = {
   canCancel: boolean;
   canMessage: boolean;
   canWaive: boolean;
+  autoBalance?:{state:string|null;offer:boolean;amount:number;due:string};
+  participants?:{position:number;participant:string|null;signer:string|null;signedAt:string|null}[];
   signature?: string;
   payments: { purpose: PaymentPurpose; label: string; amount: number }[];
 };

@@ -65,12 +65,60 @@ A departure that fills up remains visible beside other dates with available spot
 
 ## How to verify
 
-The browser test reserves the last place, signs its waiver, records a signed test payment, verifies a second request is rejected, and checks the first guest into the manifest. The database suite verifies row access and concurrent booking and reconciliation behavior. Automated tests use local Auth and database services with synthetic records, a simulated Stripe Checkout, and a local delivery queue.
+Run `npm run check` for lint, types, unit tests and a production build. With a fresh local Supabase database and demo seed, run `npm run test:db` and `npm run test:e2e`. See [deployment and local setup](DEPLOY.md) for the required environment. The suites use fictional records and simulated providers.
 
-The browser test books the last advertised spot, checks that the guest-count limit and sold-out control agree, and confirms a competing request is refused.
+The browser suite checks the final seat, participant waiver and manifest, a mixed party with a one-use coupon, Pay Later and a deposit followed by a signed automatic balance event. The payment test sends a synthetic webhook and checks that replay leaves the ledger unchanged.
 
 ## Workflow references
 
 [FareHarbor](https://fareharbor.com/) · [FareHarbor manifest](https://help.fareharbor.com/hc/en-us/articles/58719784405531-New-Manifest-overview) · [Bókun resources](https://www.bokun.io/resource-management) · [Checkfront waivers](https://www.checkfront.com/features/waivers/) · [FareHarbor online booking settings](https://help.fareharbor.com/hc/en-us/articles/40897479531931-Updating-an-item-s-online-booking-settings) · [FareHarbor reservation timer](https://help.fareharbor.com/hc/en-us/articles/40897508706715-Reservation-timer)
 
 The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.
+
+## Rolling schedule rules
+
+Open **Schedule rules** and choose an existing departure. Set the publication horizon and optional blackout dates, then set the rule to **Active**. Scheduled processing publishes future copies in the location’s time zone. The same occurrence is only created once. Staff can pause the rule to stop generation.
+
+## Booking windows and pre-departure email
+
+Set advance booking days and the cutoff in **Tours and rentals**. The booking page and saved reservation both enforce the window. Enable **Email guests before departure** on an activity and set its reminder lead time. Confirmed guests receive the departure time and meeting instructions. The delivery queue suppresses a canceled or moved departure’s stale message.
+
+## Website booking widget
+
+Edit a location and list the HTTPS website origins allowed to frame its booking widget. Copy the embed snippet from that record. The widget shows published options from the location and links to the app to finish booking. Capacity and price are checked again during booking.
+
+## Traveler pricing and coupons
+
+The guest can book at the departure’s base price or enter counts across published traveler tiers. The app prices the mix on the server and uses its total guest count in the capacity check. Coupons can restrict their start, expiry and total number of bookings. Pending reservations hold a redemption until checkout expires.
+
+## Trips, guests and payments
+
+Mark an activity as published and enter a destination, itinerary and accessible photo descriptions. Guests can filter **Explore trips**, see open departures and ask about an individual trip. The operator can reply and convert an enquiry into a reservation from **Trip enquiries**.
+
+Configure fixed or percentage deposits on an activity and specify when the balance is due. If enabled, guests can choose **Pay later** and reserve capacity while the booking remains unpaid. Use the booking’s balance payment link or record an offline tender at the desk. An operator can enable automatic card reuse and offer it during deposit checkout. The guest must agree to the amount cap and charge date. The booking link includes an option to turn the charge off before it starts.
+
+Guests can book multiple traveler types in one party. The booking link records each participant’s waiver separately, including the participant, signer and terms revision. Required signatures are checked at check-in. The manifest shows waiver completion for each party.
+
+Invite a guest to the matching contact through **Team access** for verified access to their bookings. If moves are enabled, the guest can move a matching-price booking to an available departure. Price changes remain requests for staff review.
+
+Enable a waitlist on eligible activities. The scheduled job offers a canceled or released seat to the earliest eligible party that fits. The booking form distinguishes a full departure with a waitlist from an unavailable departure.
+
+Publish **Guest email templates** to customize booking confirmation, cancellation, payment or reminder emails. Preview supported variables before publishing. The queued message retains its content and template revision. **Reports** shows booked value by departure date and net receipts by payment date.
+
+## Updated workflow screenshots
+
+### Departure schedule rule
+
+![An operator selects cadence, publication horizon and blackout dates.](screenshots/tour-schedule-rule.png)
+
+### Trip discovery
+
+![Guests can explore published trips and filter by destination and activity type.](screenshots/tour-discovery.png)
+
+### Booking balance
+
+![The booking portal presents the deposit and describes the optional balance authorization.](screenshots/tour-balance.png)
+
+### Operations report
+
+![The workspace shows dated metrics and the records included in the CSV export.](screenshots/operations-report.png)

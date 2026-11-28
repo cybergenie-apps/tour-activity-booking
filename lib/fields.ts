@@ -51,7 +51,7 @@ export function site(label = "Location", plural = "Locations"): Entity {
   return {
     key:"location", label, plural, description:"Manage locations, local time zones, and operating details.",
     section:"configure", icon:"location", states:["active","archived"],
-    fields:[text("timezone","Time zone",false,"Use an IANA name such as America/Los_Angeles."),note("address","Address"),description],
+    fields:[text("timezone","Time zone",false,"Use an IANA name such as America/Los_Angeles."),note("address","Address"),description,note("embed_origins","Allowed widget website origins","One exact HTTPS origin per line. Example: https://example.com")],
   };
 }
 

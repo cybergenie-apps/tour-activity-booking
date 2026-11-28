@@ -1,3 +1,4 @@
+import { attachTourBalanceAuthority,tourAutoEnabled } from "./tour-auto-balance";
 import Stripe from "stripe";
 import type { AppRecord, Charge, PaymentPurpose, Profile } from "./model";
 import { admin, appOrigin, first, integrationsMode, must } from "./database";
@@ -33,7 +34,7 @@ async function authorizedRecord(id: string | undefined, token: string | undefine
 }
 
 export async function beginCheckout(
-  input: {id?:string;token?:string;purpose:PaymentPurpose},
+  input: {id?:string;token?:string;purpose:PaymentPurpose;saveMethod?:boolean},
   profile?: Profile,
 ) {
   const row = await authorizedRecord(input.id,input.token,profile);
@@ -49,6 +50,7 @@ export async function beginCheckout(
   const charge = first(must(await db.rpc("app_begin_payment",{
     p_record:row.id,p_version:row.version,p_purpose:rule.purpose,p_amount:rule.amount,
     p_period:period,p_target:rule.target ?? null,
+    p_save_method:!!input.token && input.saveMethod===true && tourAutoEnabled(),
   })) as Charge | Charge[]);
   if (mode === "demo") return {payment:charge.id,amount:charge.amount,mode:"demo" as const,url:null};
   if (charge.checkout_url) return {payment:charge.id,amount:charge.amount,mode:"stripe" as const,url:charge.checkout_url};
@@ -61,7 +63,8 @@ export async function beginCheckout(
     metadata:chargeMetadata,
     client_reference_id:row.id,
     ...(period ? {subscription_data:{metadata:chargeMetadata}} : {
-      payment_intent_data:{metadata:chargeMetadata},
+      payment_intent_data:{metadata:chargeMetadata,...(charge.checkout_opt_in?{setup_future_usage:"off_session" as const}:{})},
+      ...(charge.checkout_opt_in?{customer_creation:"always" as const,payment_method_types:["card" as const]}:{}),
     }),
     line_items:[{quantity:1,price_data:{
       currency:"usd",unit_amount:charge.amount,product_data:{name:row.title},
@@ -111,11 +114,24 @@ export async function handleStripeWebhook(raw: string, signature: string) {
     const session = event.data.object;
     const payment = session.metadata?.payment_id;
     if (!payment || (event.type !== "checkout.session.expired" && session.payment_status !== "paid")) return "ignored";
-    return applyPaymentEvent(event.id,{
+    const recorded=await applyPaymentEvent(event.id,{
       payment,category:event.type === "checkout.session.expired" ? "expired" : "paid",
       amount:session.amount_total ?? 0,currency:session.currency ?? "",checkout:session.id,
       intent:identifier(session.payment_intent),subscription:identifier(session.subscription),timestamp:event.created ?? 0,
     });
+    if(session.payment_status==="paid" && session.metadata?.record_id && ["paid","duplicate","already_processed"].includes(recorded)) {
+      if(integrationsMode()==="live")await attachTourBalanceAuthority(session.metadata.record_id,payment,session,stripeClient());
+    }
+    return recorded;
+  }
+  if(event.type==="payment_intent.succeeded") {
+    const intent=event.data.object;
+    if(intent.metadata.automatic_balance!=="true"||!intent.metadata.payment_id||!intent.metadata.record_id) return "ignored";
+    const charge=must(await db.from("app_payments").select("id").eq("id",intent.metadata.payment_id)
+      .eq("record_id",intent.metadata.record_id).eq("automatic_balance",true).maybeSingle());
+    if(!charge)return "ignored";
+    return applyPaymentEvent(event.id,{...empty,payment:charge.id,category:"paid",amount:intent.amount_received,
+      currency:intent.currency,intent:intent.id});
   }
   if (event.type === "charge.refunded") {
     const charge = event.data.object;

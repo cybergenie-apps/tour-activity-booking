@@ -9,7 +9,7 @@ import { AppError, e164, parse } from "./validation";
 
 export async function queueMessage(
   row: AppRecord,
-  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string},
+  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string;expectedStart?:string;messageType?:MessageRow["message_type"];templateRevision?:string},
   profile?:Profile,
 ) {
   if (profile) {
@@ -28,6 +28,10 @@ export async function queueMessage(
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
+  if(input.dedup) {
+    const existing=must(await db.from("app_messages").select("id").eq("dedup_key",input.dedup).maybeSingle());
+    if(existing)return {status:"already_queued"};
+  }
   let body = input.body;
   if (input.link) {
     const token = newToken();
@@ -37,7 +41,7 @@ export async function queueMessage(
   }
   if (input.channel === "sms") body += "\nReply STOP to opt out.";
   const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
-    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null};
+    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,expected_start:input.expectedStart ?? null,message_type:input.messageType??null,template_revision:input.templateRevision??null};
   if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};
@@ -77,6 +81,28 @@ export async function queueMaintenanceAlert(row:AppRecord) {
 
 async function deliver(job:MessageRow) {
   const db = admin();
+  if (job.expected_start) {
+    const booking = await recordById(db,job.record_id);
+    const isOffer=job.message_type==="waitlist" && ["pending","confirmed"].includes(booking.status) &&
+      (!booking.hold_until||Date.parse(booking.hold_until)>Date.now());
+    const eligible=job.message_type==="cancellation"?booking.status==="cancelled":isOffer||booking.status==="confirmed";
+    if ((!eligible) || !booking.starts_at ||
+       Date.parse(booking.starts_at)!==Date.parse(job.expected_start) ||
+       Date.parse(job.expected_start)<=Date.now() || !booking.parent_id || !booking.customer_id) {
+      return {status:"suppressed",id:null};
+    }
+    const departure = await recordById(db,booking.parent_id);
+    const contact = await recordById(db,booking.customer_id);
+    const activity = await recordById(db,stringValue(departure.data.activity));
+    if ((departure.status==="cancelled" && job.message_type!=="cancellation") || (job.channel==="email"&&contact.data.email!==job.recipient) ||
+      (["confirmation","cancellation"].includes(job.message_type??"") && activity.data.send_booking_notices!==true) ||
+      (job.message_type==="balance" && activity.data.balance_reminders!==true) ||
+      ((!job.message_type||job.message_type==="reminder") &&
+        (job.channel==="sms"?activity.data.departure_sms!==true:activity.data.departure_reminders!==true)) ||
+      (job.message_type==="balance" && booking.amount_cents<=Number(booking.data.paid_cents??0))) {
+      return {status:"suppressed",id:null};
+    }
+  }
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).maybeSingle());
     const record = await recordById(db,job.record_id);

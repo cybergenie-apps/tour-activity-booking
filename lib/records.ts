@@ -1,4 +1,8 @@
+import { renderTourTemplate,tourMessageVariables } from "./tour-message-template";
 import { randomUUID } from "node:crypto";
+import { acceptsTourBooking } from "./booking-window";
+import { tourPhotos } from "./tour-discovery";
+import { travelerLines } from "./traveler-pricing";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
@@ -51,7 +55,7 @@ function referenceId(value: unknown) {
 async function referenceRecords(db: AdminClient, entity: Entity, data: RecordData) {
   const linked = entity.fields.flatMap((field) => {
     if (!field.target) return [];
-    const ids = field.type === "references" ? valueArray(data[field.key]) : [referenceId(data[field.key])].filter((id):id is string => !!id);
+    const ids = field.type==="tiers" ? [...travelerLines(data[field.key]).tiers.keys()] : field.type === "references" ? valueArray(data[field.key]) : [referenceId(data[field.key])].filter((id):id is string => !!id);
     return ids.map((id) => ({id,kind:field.target!}));
   });
   const ids = [...new Set(linked.map((link) => link.id))];
@@ -88,22 +92,28 @@ function validScheduledTime(start: string | null, end: string | null) {
 
 async function tourPrice(db: AdminClient, data: RecordData, departure: AppRecord, refs: Map<string,AppRecord>) {
   const activityId = stringValue(departure.data.activity);
-  const tier = refs.get(stringValue(data.tier));
+  const mix=travelerLines(data.tier_lines);
+  const tiers=[...mix.tiers.entries()].map(([id,quantity])=>({tier:refs.get(id)!,quantity}));
   const addons = valueArray(data.addons).map((id) => refs.get(id)!);
-  if ([tier,...addons].some((item) => item && (item.status !== "active" || item.data.activity !== activityId))) {
+  if ([...tiers.map(row=>row.tier),...addons].some(item=>!item || item.status!=="active" || item.data.activity!==activityId)) {
     throw new AppError("Select ticket tiers and add-ons for this activity.");
   }
-  const perPerson = tier ? numberValue(tier.data.amount) : numberValue(departure.data.amount);
-  const qty = numberValue(data.quantity);
-  const subtotal = perPerson * qty + addons.reduce((sum,item) => sum + numberValue(item.data.amount),0);
+  data.traveler_summary=tiers.map(row=>row.quantity+" × "+row.tier.title);
+  const tickets=tiers.length?tiers.reduce((sum,{tier,quantity})=>sum+numberValue(tier.data.amount)*quantity,0):
+    numberValue(departure.data.amount)*numberValue(data.quantity);
+  const subtotal = tickets + addons.reduce((sum,item) => sum + numberValue(item.data.amount),0);
   const code = stringValue(data.coupon).trim().toUpperCase();
+  data.coupon_id=null;
+  data.discount=0;
   if (code) {
     const candidates = must(await db.from("app_records").select("*").eq("kind","coupon")
       .eq("status","active").eq("data->>code",code).limit(20)) as AppRecord[];
     const today = new Date().toISOString().slice(0,10);
     const coupon = candidates.find((item) => (!item.data.activity || item.data.activity === activityId) &&
+      (!item.data.starts_on || stringValue(item.data.starts_on)<=today) &&
       (!item.data.expires_on || stringValue(item.data.expires_on) >= today));
     if (!coupon) throw new AppError("This coupon is unavailable for the departure.");
+    data.coupon_id=coupon.id;
     data.discount = Math.round(subtotal * numberValue(coupon.data.percent) / 100) + numberValue(coupon.data.amount);
   }
   data.tax_percent = numberValue(departure.data.tax_percent);
@@ -150,7 +160,23 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
+  if(entity.key==="tour_template") {
+    const subject=renderTourTemplate(stringValue(data.subject),tourMessageVariables);
+    const body=renderTourTemplate(stringValue(data.body),tourMessageVariables);
+    if(subject.length>180 || /[\r\n]/.test(subject) || body.length>3200)
+      throw new AppError("Keep the email subject and body within the message limits.");
+  }
+  if(entity.key==="activity") {
+    tourPhotos(data.photos);
+    if(numberValue(data.deposit_fixed)>0 && numberValue(data.deposit_percent)>0)
+      throw new AppError("Choose a fixed or percentage deposit.");
+  }
   if (entity.key === "coupon" && data.code) data.code = stringValue(data.code).trim().toUpperCase();
+  if (entity.key==="schedule_rule" && stringValue(data.blackouts).split(/\s+/).filter(Boolean)
+    .some(day => !/^\d{4}-\d{2}-\d{2}$/.test(day) || !Number.isFinite(Date.parse(day)) ||
+      new Date(day+"T00:00:00Z").toISOString().slice(0,10)!==day)) {
+    throw new AppError("Enter blackout dates as YYYY-MM-DD.");
+  }
   const references = await referenceRecords(db,entity,data);
   const previousRefIds = new Set(Object.values(previous?.data ?? {}).flatMap((value) =>
     typeof value === "string" ? [value] : valueArray(value)));
@@ -197,6 +223,12 @@ export async function prepareRecord(
   }
   if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
 
+  if (entity.key==="reservation" && occurrence && (!previous || previous.parent_id!==occurrence.id || previous.status==="waitlisted")) {
+    const activity = await recordById(db,stringValue(occurrence.data.activity));
+    if (!acceptsTourBooking(activity,occurrence.starts_at,Date.now())) {
+      throw new AppError("The booking window is closed for this departure.",409,"SCHEDULE");
+    }
+  }
   const start = occurrence?.starts_at ?? (stringValue(data.starts_at) || null);
   const end = occurrence?.ends_at ?? (stringValue(data.ends_at) || null);
   if (end) validScheduledTime(start,end);
@@ -208,6 +240,12 @@ export async function prepareRecord(
     ...(occurrence ? [occurrence.id] : []),
   ];
   const resources = reserves ? [...new Set(requestedResources)] : [];
+  if (entity.key==="reservation") {
+    let mix;
+    try {mix=travelerLines(data.tier_lines);}
+    catch(error) {throw new AppError(error instanceof Error ? error.message:"Choose valid traveler quantities.");}
+    if (mix.count) data.quantity=mix.count;
+  }
   const qty = reserve?.quantity ? numberValue(data[reserve.quantity]) : 1;
   if (reserves || ["departure","session"].includes(entity.key) && status === "open" ||
     entity.key === "ticket" && status === "scheduled") validScheduledTime(start,end);
@@ -233,15 +271,24 @@ export async function prepareRecord(
     numberValue(references.get(stringValue(data.room))?.data.guest_capacity) < numberValue(data.capacity)) {
     throw new AppError("The session capacity exceeds the room limit.");
   }
-  if (entity.key === "reservation" && status === "checked_in" && data.waiver_required && !data.waiver_signed) {
-    throw new AppError("A signed waiver is required before check-in.",409,"WAIVER");
+  if(previous?.kind==="reservation" && previous.data.waiver_text && previous.data.quantity!==data.quantity) {
+    const signature=must(await db.from("app_tour_waivers").select("position").eq("reservation_id",previous.id).limit(1));
+    if(signature?.length) throw new AppError("This party has signed waivers. Book extra places separately.",409,"WAIVER");
   }
 
   let amount = totalAmount(data);
   if (entity.key === "reservation" && occurrence && numberValue(data.amount) === 0) {
-    const changedTerms = !previous || ["quantity","departure","tier","addons","coupon"].some((key) =>
+    const changedTerms = !previous || ["quantity","departure","tier_lines","addons","coupon"].some((key) =>
       JSON.stringify(previous.data[key]) !== JSON.stringify(data[key]));
     amount = changedTerms ? await tourPrice(db,data,occurrence,references) : previous!.amount_cents;
+  }
+  if(entity.key==="reservation" && occurrence && (!previous || occurrence.id!==previous.parent_id)) {
+    const activity=await recordById(db,stringValue(occurrence.data.activity));
+    const deposit=numberValue(activity.data.deposit_fixed)||Math.round(amount*numberValue(activity.data.deposit_percent)/100);
+    data.booking_deposit=previous?.data.booking_deposit??Math.min(deposit,amount);
+    data.sales_deadline=start?new Date(Date.parse(start)-numberValue(activity.data.booking_cutoff_minutes)*60000).toISOString():null;
+    data.auto_balance_offer=activity.data.auto_charge_balance===true && numberValue(activity.data.payment_days)>0 && deposit>0 && deposit<amount;
+    data.balance_due_at=start?new Date(Math.max(Date.now(),Date.parse(start)-numberValue(activity.data.payment_days)*86400000)).toISOString():null;
   }
   if (entity.key === "enrollment" && occurrence && !data.pass && numberValue(data.amount) === 0) amount = occurrence.amount_cents;
   if (numberValue(data.deposit) > amount) throw new AppError("The deposit cannot exceed the total.");
@@ -257,7 +304,9 @@ export async function prepareRecord(
     if (charge.length) throw new AppError("Resolve the existing payment before changing this total.",409,"PAYMENT");
   }
   const holding = !!reserve?.holding?.includes(status);
-  const holdUntil = holding ? (previous?.hold_until ?? new Date(Date.now() + (reserve?.minutes ?? 30) * 60000).toISOString()) : null;
+  const holdDeadline=entity.key==="reservation"?Date.parse(stringValue(data.sales_deadline)):Number.NaN;
+  const holdLimit=Date.now()+(reserve?.minutes??30)*60000;
+  const holdUntil=holding ? (previous?.hold_until??new Date(Number.isFinite(holdDeadline)?Math.min(holdDeadline,holdLimit):holdLimit).toISOString()) : null;
 
   return {
     row: {
