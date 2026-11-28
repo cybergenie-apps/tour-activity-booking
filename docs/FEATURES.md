@@ -103,7 +103,7 @@ Invite a guest to the matching contact through **Team access** for verified acce
 
 Enable a waitlist on eligible activities. The scheduled job offers a canceled or released seat to the earliest eligible party that fits. The booking form distinguishes a full departure with a waitlist from an unavailable departure.
 
-Publish **Guest email templates** to customize booking confirmation, cancellation, payment or reminder emails. Preview supported variables before publishing. The queued message retains its content and template revision. **Reports** breaks down bookings, capacity, and booked value by departure date. Receipts use payment dates and each refund uses its event date. Group daily or monthly trends by trip or destination and download the summary or underlying rows.
+Publish **Guest email templates** to customize booking confirmation, cancellation, payment or reminder emails. Preview supported variables before publishing. The queued message retains its content and template revision. **Reports** breaks down bookings, capacity, and booked value by departure date. Receipts use payment dates. Refunds use the provider's event date or the date of an offline reversal, including when Stripe delivers partial refund events out of order. Group daily or monthly trends by trip or destination and download the summary or underlying rows.
 
 ## Updated workflow screenshots
 
