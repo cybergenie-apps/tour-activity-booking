@@ -465,13 +465,14 @@ $$;
 create table public.app_tour_refunds (
   id bigint generated always as identity primary key,
   payment_id uuid not null references public.app_payments(id) on delete cascade,
-  amount integer not null check(amount>0),
-  refunded_at timestamptz not null default now()
+  cumulative_amount integer not null check(cumulative_amount>0),
+  refunded_at timestamptz not null default now(),
+  unique(payment_id,cumulative_amount)
 );
 create index app_tour_refunds_date on public.app_tour_refunds(refunded_at,payment_id);
 alter table public.app_tour_refunds enable row level security;
 revoke all on public.app_tour_refunds from public,anon,authenticated;
-grant select,insert on public.app_tour_refunds to service_role;
+grant select,insert,update on public.app_tour_refunds to service_role;
 grant usage on sequence public.app_tour_refunds_id_seq to service_role;
 
 create function public.app_apply_payment(p_event_id text,p_payment uuid,p_category text,p_amount integer,
@@ -492,11 +493,13 @@ begin
   select * into item from public.app_records where id = pay.record_id for update;
   select * into pay from public.app_payments where id = p_payment for update;
   if p_category = 'refund' then
-    if pay.paid_at is null or p_amount < pay.refunded or p_amount > pay.amount then return 'unmatched'; end if;
-    if p_amount>pay.refunded then
-      insert into public.app_tour_refunds(payment_id,amount,refunded_at)
-        values(pay.id,p_amount-pay.refunded,case when p_occurred_at>0 then to_timestamp(p_occurred_at) else now() end);
-    end if;
+    if pay.paid_at is null or p_amount<=0 or p_amount>pay.amount then return 'unmatched'; end if;
+    -- Stripe reports a cumulative amount. Keep an earlier observation even when a later one arrived first.
+    insert into public.app_tour_refunds(payment_id,cumulative_amount,refunded_at)
+      values(pay.id,p_amount,case when p_occurred_at>0 then to_timestamp(p_occurred_at) else now() end)
+      on conflict(payment_id,cumulative_amount) do update
+        set refunded_at=least(app_tour_refunds.refunded_at,excluded.refunded_at);
+    if p_amount<=pay.refunded then return 'refunded'; end if;
     update public.app_payments set refunded = p_amount,
       status = case when p_amount = amount then 'refunded' else status end where id = pay.id;
     select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
@@ -706,7 +709,7 @@ begin
     raise exception 'PAYMENT: Finish or expire the active online checkout before reversing an offline payment.';
   end if;
   if payment.amount>payment.refunded then
-    insert into public.app_tour_refunds(payment_id,amount) values(payment.id,payment.amount-payment.refunded);
+    insert into public.app_tour_refunds(payment_id,cumulative_amount) values(payment.id,payment.amount);
   end if;
   update public.app_payments set status='refunded',refunded=amount where id=payment.id;
   select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
@@ -886,7 +889,13 @@ create function public.app_tour_report_rows(p_location uuid,p_from timestamptz,p
 returns table(event_key text,record_id uuid,title text,state text,occurred_at timestamptz,basis text,activity_id uuid,
   trip text,destination text,coupon text,bookings integer,seats integer,capacity integer,booked integer,receipts integer,refunds integer)
 language sql stable set search_path=public,pg_catalog as $$
-  with facts as (
+  with refund_amounts as (
+    select refund.id,refund.payment_id,refund.refunded_at,refund.cumulative_amount
+      -lag(refund.cumulative_amount,1,0) over(partition by refund.payment_id order by refund.cumulative_amount) as amount
+    from public.app_tour_refunds refund where p_cash and refund.payment_id in (
+      select dated.payment_id from public.app_tour_refunds dated where dated.refunded_at>=p_from and dated.refunded_at<p_through
+    )
+  ), facts as (
     select 'capacity:'||departure.id as key,departure.id as record_id,departure.starts_at as stamp,'Departure' as basis,
       0 as bookings,0 as seats,coalesce((departure.data->>'capacity')::integer,0) as capacity,0 as booked,0 as receipts,0 as refunds
     from public.app_records departure where departure.kind='departure' and departure.status in ('open','closed','completed')
@@ -904,8 +913,8 @@ language sql stable set search_path=public,pg_catalog as $$
       and payment.paid_at>=p_from and payment.paid_at<p_through
     union all
     select 'refund:'||refund.id,payment.record_id,refund.refunded_at,'Refund',0,0,0,0,0,refund.amount
-    from public.app_tour_refunds refund join public.app_payments payment on payment.id=refund.payment_id
-    where p_cash and refund.refunded_at>=p_from and refund.refunded_at<p_through
+    from refund_amounts refund join public.app_payments payment on payment.id=refund.payment_id
+    where refund.refunded_at>=p_from and refund.refunded_at<p_through
   )
   select facts.key,booking.id,booking.title,booking.status,facts.stamp,facts.basis,activity.id,
     coalesce(activity.title,'Unassigned trip'),coalesce(nullif(activity.data->>'destination',''),'Unassigned destination'),

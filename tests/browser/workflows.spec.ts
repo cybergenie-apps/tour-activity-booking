@@ -468,7 +468,7 @@ test("calendar and departures use public inventory math after a shared resource 
   await expect(page.locator(".table-record").filter({hasText:"Bay photo tour"})).toContainText("2 seats left");
 });
 
-test("trend totals split booked travel, receipt dates, and incremental refunds",async ({page})=>{
+test("trend totals split booked travel, receipts, and refunds delivered out of order",async ({page})=>{
   const {admin,must}=await import("../../lib/database");
   const db=admin();
   const site=fixture.ids.site;
@@ -486,22 +486,32 @@ test("trend totals split booked travel, receipt dates, and incremental refunds",
     parent_id,customer_id:fixture.ids.member,starts_at:day(3),amount_cents,data:{quantity:2}});
   const cove=await book("Cove family",await slot("Cove sunrise",activity1),20000);
   await book("Estuary group",await slot("Estuary early walk",activity2),9000);
+  const intent="pi_synthetic_trend_"+randomUUID();
   const pay=async (record_id:string,amount:number,offset:number)=>{
     const payment=must(await db.from("app_payments").insert({record_id,amount,purpose:offset===0?"deposit":"balance",
-      currency:"usd",status:"paid",tender:"stripe",paid_at:day(offset)}).select("id").single());
+      currency:"usd",status:"paid",tender:"stripe",paid_at:day(offset),
+      provider_intent:offset===0?intent:null}).select("id").single());
     if(!payment)throw new Error("Synthetic payment was not saved.");
     return payment.id as string;
   };
   const deposit=await pay(cove,5000,0);
   await pay(cove,15000,1);
-  const refund=async(event:string,value:number,at:number)=>must(await db.rpc("app_apply_payment",{
-    p_event_id:event,p_payment:deposit,p_category:"refund",p_amount:value,p_currency:"usd",
-    p_checkout:null,p_intent:null,p_subscription:null,p_occurred_at:Date.parse(day(at))/1000,
-  }));
+  const refund=async(event:string,value:number,at:number)=>{
+    const body=JSON.stringify({id:event,type:"charge.refunded",created:Date.parse(day(at))/1000,
+      data:{object:{amount_refunded:value,payment_intent:intent}}});
+    const timestamp=Math.floor(Date.now()/1000);
+    const signature="t="+timestamp+",v1="+createHmac("sha256",process.env.STRIPE_WEBHOOK_SECRET!)
+      .update(timestamp+"."+body).digest("hex");
+    const response=await page.request.post("/api/webhooks/stripe",{data:body,headers:{"stripe-signature":signature}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return (await response.json()).status;
+  };
   const event1=randomUUID(),event2=randomUUID();
-  expect(await refund(event1,1000,2)).toBe("refunded");
   expect(await refund(event2,2500,3)).toBe("refunded");
+  expect(await refund(event1,1000,2)).toBe("refunded");
   expect(await refund(event2,2500,3)).toBe("duplicate");
+  const balance=must(await db.from("app_payments").select("refunded").eq("id",deposit).single());
+  expect(balance?.refunded).toBe(2500);
   await signIn(page);
   const path="/api/business-report?"+new URLSearchParams({from:"2027-04-10",through:"2027-04-13",location:site,group:"destination"});
   const response=await page.request.get(path);
@@ -515,6 +525,9 @@ test("trend totals split booked travel, receipt dates, and incremental refunds",
     expect.objectContaining({period:"2027-04-13",group:"Cove",booked:20000,refunds:1500,capacity:5}),
     expect.objectContaining({period:"2027-04-13",group:"Estuary",booked:9000,refunds:0}),
   ]));
+  const lastDay=await page.request.get("/api/business-report?from=2027-04-13&through=2027-04-13&location="+site);
+  expect(lastDay.ok(),await lastDay.text()).toBeTruthy();
+  expect((await lastDay.json()).metrics).toEqual(expect.arrayContaining([expect.objectContaining({label:"Refunds",value:1500})]));
   await page.getByRole("button",{name:"Reports",exact:true}).click();
   await page.getByLabel("From",{exact:true}).fill("2027-04-10");
   await page.getByLabel("Through",{exact:true}).fill("2027-04-13");
