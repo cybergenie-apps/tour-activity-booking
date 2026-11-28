@@ -103,7 +103,7 @@ Invite a guest to the matching contact through **Team access** for verified acce
 
 Enable a waitlist on eligible activities. The scheduled job offers a canceled or released seat to the earliest eligible party that fits. The booking form distinguishes a full departure with a waitlist from an unavailable departure.
 
-Publish **Guest email templates** to customize booking confirmation, cancellation, payment or reminder emails. Preview supported variables before publishing. The queued message retains its content and template revision. **Reports** shows booked value by departure date and net receipts by payment date.
+Publish **Guest email templates** to customize booking confirmation, cancellation, payment or reminder emails. Preview supported variables before publishing. The queued message retains its content and template revision. **Reports** breaks down bookings, capacity, and booked value by departure date. Receipts use payment dates and each refund uses its event date. Group daily or monthly trends by trip or destination and download the summary or underlying rows.
 
 ## Updated workflow screenshots
 
@@ -122,3 +122,9 @@ Publish **Guest email templates** to customize booking confirmation, cancellatio
 ### Operations report
 
 ![The workspace shows dated metrics and the records included in the CSV export.](screenshots/operations-report.png)
+
+### Check sellable seats in the operator calendar
+
+Filter **Calendar** or **Departures** by seats available. Both use the guest booking rules for shared equipment and guide capacity, and ignore expired checkout holds. **Departures** also supports a date range and activity. Update the counts after changes made by someone else with **Refresh seat counts**. Open a departure for scheduling and linked bookings.
+
+![The operations calendar marks a departure full when another departure uses its shared boat.](screenshots/shared-capacity-calendar.png)

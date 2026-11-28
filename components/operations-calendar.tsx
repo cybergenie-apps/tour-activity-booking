@@ -2,7 +2,8 @@
 
 import { useState } from "react";
 import type { AppRecord } from "@/lib/model";
-import { closedStates,stringValue,valueArray } from "@/lib/model";
+import { closedStates,stringValue } from "@/lib/model";
+import { DepartureSeatFilter,matchesDepartureSeats,type SeatFilter } from "./departure-seat-filter";
 import { displayDate,Glyph,Status } from "./ui";
 
 const views=["Day","Week","Month"] as const;
@@ -30,37 +31,26 @@ function period(day:string,view:View) {
   return Array.from({length:count},(_,index)=>shift(first,index));
 }
 
-export function OperationsCalendar({records,zone,onOpen,mode}:{
-  records:AppRecord[];zone:string;onOpen:(row:AppRecord)=>void;mode:"venue"|"tour";
+export function OperationsCalendar({records,seats,zone,onOpen,refresh}:{
+  records:AppRecord[];seats:Record<string,number>;zone:string;onOpen:(row:AppRecord)=>void;refresh:()=>Promise<unknown>;
 }) {
   const [view,setView]=useState<View>("Week");
   const [anchor,setAnchor]=useState(()=>dayKey(new Date(),zone));
   const [location,setLocation]=useState("");
   const [filter,setFilter]=useState("");
   const [status,setStatus]=useState("");
-  const [availability,setAvailability]=useState("");
+  const [availability,setAvailability]=useState<SeatFilter>("");
   const locations=records.filter(row=>row.kind==="location");
   const shownZone=stringValue(locations.find(row=>row.id===location)?.data.timezone)||zone;
   const days=period(anchor,view);
   const entries=new Map<string,AppRecord[]>();
-  const reserved=new Map<string,number>();
-  const [clock]=useState(Date.now);
-  if (mode==="tour") for (const row of records) {
-    if (row.kind==="reservation" && row.parent_id && ["confirmed","checked_in","pending"].includes(row.status) &&
-      (!row.hold_until || Date.parse(row.hold_until)>clock)) {
-      reserved.set(row.parent_id,(reserved.get(row.parent_id)??0)+Number(row.data.quantity??1));
-    }
-  }
-  const expected=mode==="venue"?"event":"departure";
+  const activities=records.filter(row=>row.kind==="activity");
+  const format=new Intl.DateTimeFormat("sv-SE",{timeZone:shownZone,dateStyle:"short"});
   for (const row of records) {
-    if (!row.starts_at || row.kind!==expected || closedStates.has(row.status) || (location && row.location_id!==location)
-      || (status && row.status!==status)) continue;
-    if (filter && !(mode==="venue" ? valueArray(row.data.spaces).includes(filter) : row.data.activity===filter)) continue;
-    if (mode==="tour" && availability) {
-      const full=(reserved.get(row.id)??0)>=Number(row.data.capacity);
-      if (full !== (availability==="full")) continue;
-    }
-    const key=dayKey(new Date(row.starts_at),shownZone);
+    if (!row.starts_at || row.kind!=="departure" || closedStates.has(row.status) || (location && row.location_id!==location)
+      || (status && row.status!==status) || (filter && row.data.activity!==filter) ||
+      !matchesDepartureSeats(seats[row.id],availability)) continue;
+    const key=format.format(Date.parse(row.starts_at));
     if (!entries.has(key)) entries.set(key,[]);
     entries.get(key)!.push(row);
   }
@@ -75,7 +65,7 @@ export function OperationsCalendar({records,zone,onOpen,mode}:{
 
   return <>
     <div className="view-heading"><div><h1>Calendar</h1>
-      <p>{mode==="venue"?"Review events and holds by venue and room.":"Review the departure calendar by date, activity and capacity."}</p></div>
+      <p>Review departures with the same shared capacity customers see.</p></div>
       <div className="actions">{views.map(item=><button type="button" key={item} aria-pressed={view===item}
         className={"button "+(view===item?"primary":"subtle")} onClick={()=>setView(item)}>{item}</button>)}</div></div>
     <section className="panel feed-panel calendar-panel">
@@ -94,21 +84,20 @@ export function OperationsCalendar({records,zone,onOpen,mode}:{
         <label className="field"><span>Location</span><select value={location} onChange={event=>setLocation(event.target.value)}>
           <option value="">All locations</option>{locations.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}
         </select></label>
-        <label className="field"><span>{mode==="venue"?"Room":"Activity"}</span><select value={filter} onChange={event=>setFilter(event.target.value)}>
-          <option value="">All</option>{records.filter(row=>row.kind===(mode==="venue"?"space":"activity"))
-            .map(row=><option key={row.id} value={row.id}>{row.title}</option>)}</select></label>
+        <label className="field"><span>Activity</span><select value={filter} onChange={event=>setFilter(event.target.value)}>
+          <option value="">All</option>{activities.map(row=><option key={row.id} value={row.id}>{row.title}</option>)}</select></label>
         <label className="field"><span>Status</span><select value={status} onChange={event=>setStatus(event.target.value)}>
-          <option value="">All active statuses</option>{(mode==="venue"?["held","proposed","accepted","confirmed"]:["draft","open","closed"])
+          <option value="">All active statuses</option>{["draft","open","closed"]
             .map(item=><option key={item} value={item}>{item.replace(/^./,character=>character.toUpperCase())}</option>)}</select></label>
-        {mode==="tour"?<label className="field"><span>Departure seats</span><select value={availability} onChange={event=>setAvailability(event.target.value)}>
-          <option value="">Any</option><option value="open">With seats</option><option value="full">Full</option>
-        </select></label>:null}
+        <DepartureSeatFilter value={availability} onChange={setAvailability} refresh={refresh}/>
       </div>
       <div className={"v1-calendar-days "+view.toLowerCase()}>
         {days.map(day=><section key={day}><h3>{displayDate(day+"T12:00:00Z","UTC",false)}</h3>
           {entries.get(day)?.sort((a,b)=>a.starts_at!.localeCompare(b.starts_at!)).map(row=><button type="button"
             className="v1-calendar-event" key={row.id} onClick={()=>onOpen(row)}>
-            <strong>{row.title}</strong><small>{displayDate(row.starts_at,shownZone)}</small><Status value={row.status}/>
+            <strong>{row.title}</strong><small>{displayDate(row.starts_at,shownZone)}</small>
+            {seats[row.id]!==undefined?<small>{seats[row.id]===0?"Full":seats[row.id]+" seats left"}</small>:null}
+            <Status value={row.status}/>
           </button>)??<p className="muted">No items</p>}
         </section>)}
       </div>

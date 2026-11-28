@@ -462,6 +462,18 @@ begin
 end
 $$;
 
+create table public.app_tour_refunds (
+  id bigint generated always as identity primary key,
+  payment_id uuid not null references public.app_payments(id) on delete cascade,
+  amount integer not null check(amount>0),
+  refunded_at timestamptz not null default now()
+);
+create index app_tour_refunds_date on public.app_tour_refunds(refunded_at,payment_id);
+alter table public.app_tour_refunds enable row level security;
+revoke all on public.app_tour_refunds from public,anon,authenticated;
+grant select,insert on public.app_tour_refunds to service_role;
+grant usage on sequence public.app_tour_refunds_id_seq to service_role;
+
 create function public.app_apply_payment(p_event_id text,p_payment uuid,p_category text,p_amount integer,
   p_currency text,p_checkout text,p_intent text,p_subscription text,p_occurred_at bigint default 0)
 returns text language plpgsql set search_path = public, pg_catalog as $$
@@ -481,6 +493,10 @@ begin
   select * into pay from public.app_payments where id = p_payment for update;
   if p_category = 'refund' then
     if pay.paid_at is null or p_amount < pay.refunded or p_amount > pay.amount then return 'unmatched'; end if;
+    if p_amount>pay.refunded then
+      insert into public.app_tour_refunds(payment_id,amount,refunded_at)
+        values(pay.id,p_amount-pay.refunded,case when p_occurred_at>0 then to_timestamp(p_occurred_at) else now() end);
+    end if;
     update public.app_payments set refunded = p_amount,
       status = case when p_amount = amount then 'refunded' else status end where id = pay.id;
     select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
@@ -604,7 +620,7 @@ language sql stable set search_path = public, pg_catalog as $$
     from points
   ) peak
   where departure.id = any(p_departures) and departure.kind = 'departure' and departure.status = 'open'
-    and departure.data->>'public' = 'true' and departure.starts_at > now()
+    and departure.starts_at > now()
   group by departure.id
 $$;
 revoke all on function public.app_departure_availability(uuid[]) from public, anon, authenticated;
@@ -688,6 +704,9 @@ begin
   if payment.status='refunded' then return item; end if;
   if exists (select 1 from public.app_payments where record_id=item.id and status in ('open','issue')) then
     raise exception 'PAYMENT: Finish or expire the active online checkout before reversing an offline payment.';
+  end if;
+  if payment.amount>payment.refunded then
+    insert into public.app_tour_refunds(payment_id,amount) values(payment.id,payment.amount-payment.refunded);
   end if;
   update public.app_payments set status='refunded',refunded=amount where id=payment.id;
   select coalesce(sum(amount-refunded),0)::integer into paid_total from public.app_payments
@@ -862,3 +881,42 @@ end;
 $$;
 revoke all on function public.app_finish_tour_balance(uuid,uuid,text) from public,anon,authenticated;
 grant execute on function public.app_finish_tour_balance(uuid,uuid,text) to service_role;
+
+create function public.app_tour_report_rows(p_location uuid,p_from timestamptz,p_through timestamptz,p_cash boolean)
+returns table(event_key text,record_id uuid,title text,state text,occurred_at timestamptz,basis text,activity_id uuid,
+  trip text,destination text,coupon text,bookings integer,seats integer,capacity integer,booked integer,receipts integer,refunds integer)
+language sql stable set search_path=public,pg_catalog as $$
+  with facts as (
+    select 'capacity:'||departure.id as key,departure.id as record_id,departure.starts_at as stamp,'Departure' as basis,
+      0 as bookings,0 as seats,coalesce((departure.data->>'capacity')::integer,0) as capacity,0 as booked,0 as receipts,0 as refunds
+    from public.app_records departure where departure.kind='departure' and departure.status in ('open','closed','completed')
+      and departure.starts_at>=p_from and departure.starts_at<p_through
+      and (p_location is null or departure.location_id=p_location)
+    union all
+    select 'booking:'||booking.id,booking.id,booking.starts_at,'Departure',
+      1,coalesce((booking.data->>'quantity')::integer,0),0,booking.amount_cents,0,0
+    from public.app_records booking where booking.kind='reservation' and booking.status in ('confirmed','checked_in','completed')
+      and booking.starts_at>=p_from and booking.starts_at<p_through
+      and (p_location is null or booking.location_id=p_location)
+    union all
+    select 'payment:'||payment.id,payment.record_id,payment.paid_at,'Payment',0,0,0,0,payment.amount,0
+    from public.app_payments payment where p_cash and payment.status in ('paid','refunded')
+      and payment.paid_at>=p_from and payment.paid_at<p_through
+    union all
+    select 'refund:'||refund.id,payment.record_id,refund.refunded_at,'Refund',0,0,0,0,0,refund.amount
+    from public.app_tour_refunds refund join public.app_payments payment on payment.id=refund.payment_id
+    where p_cash and refund.refunded_at>=p_from and refund.refunded_at<p_through
+  )
+  select facts.key,booking.id,booking.title,booking.status,facts.stamp,facts.basis,activity.id,
+    coalesce(activity.title,'Unassigned trip'),coalesce(nullif(activity.data->>'destination',''),'Unassigned destination'),
+    coalesce(booking.data->>'coupon',''),facts.bookings,facts.seats,facts.capacity,facts.booked,facts.receipts,facts.refunds
+  from facts
+  join public.app_records booking on booking.id=facts.record_id and booking.kind in ('departure','reservation')
+  left join public.app_records departure on departure.id=case when booking.kind='departure' then booking.id else booking.parent_id end
+  left join public.app_records activity on activity.id=(departure.data->>'activity')::uuid and activity.kind='activity'
+  where p_location is null or booking.location_id=p_location
+  order by facts.stamp,facts.key
+$$;
+revoke all on function public.app_tour_report_rows(uuid,timestamptz,timestamptz,boolean) from public,anon,authenticated;
+grant execute on function public.app_tour_report_rows(uuid,timestamptz,timestamptz,boolean) to service_role;
+create index app_tour_paid_report on public.app_payments(paid_at,record_id) where status in ('paid','refunded');

@@ -7,15 +7,16 @@ import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft } from "@/lib/model";
 import { closedStates, isOperator, labelFor, stringValue } from "@/lib/model";
-import { fieldToDraft } from "@/lib/validation";
+import { fieldToDraft,localInput } from "@/lib/validation";
 import { ApiError, displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
 import { TourGuestHome } from "./tour-guest-home";
 import { BusinessReport } from "./business-report";
 import { RecordEditor } from "./record-editor";
+import { DepartureSeatFilter,matchesDepartureSeats,type SeatFilter } from "./departure-seat-filter";
 import { Dashboard, Team } from "./workspace-views";
 
 const app:AppDefinition = definition;
-type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];zone:string;mode:"live"|"demo"|"disabled"};
+type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];seats:Record<string,number>;zone:string;mode:"live"|"demo"|"disabled"};
 type Editing = {key:string;kind:string;record?:AppRecord;initial?:RecordDraft};
 
 import { OperationsCalendar } from "./operations-calendar";
@@ -32,6 +33,10 @@ export function Workspace() {
   const [showOlder,setShowOlder] = useState(false);
   const [limit,setLimit] = useState(35);
   const [update,setUpdate] = useState("");
+  const [departureActivity,setDepartureActivity]=useState("");
+  const [departureFrom,setDepartureFrom]=useState("");
+  const [departureThrough,setDepartureThrough]=useState("");
+  const [departureSeats,setDepartureSeats]=useState<SeatFilter>("");
 
   useEffect(() => {
     let active = true;
@@ -90,7 +95,7 @@ export function Workspace() {
       : <p role="status">Opening {app.title}…</p>}
   </div>;
 
-  const {profile,records,team,zone,mode} = data;
+  const {profile,records,team,seats,zone,mode} = data;
   const operator = isOperator(profile);
   const entity = app.entities.find((entry) => entry.key === screen);
   const current = entity ? records.filter((item) => item.kind === entity.key) : [];
@@ -100,6 +105,13 @@ export function Workspace() {
   const filtered = current.filter((row) => {
     if (filter && row.status !== filter) return false;
     if (!showOlder && !filter && closedStates.has(row.status)) return false;
+    if(row.kind==="departure") {
+      if(departureActivity && row.data.activity!==departureActivity || !matchesDepartureSeats(seats[row.id],departureSeats))return false;
+      if(departureFrom || departureThrough) {
+        const day=row.starts_at ? localInput(row.starts_at,stringValue(row.data.timezone)||zone).slice(0,10):"";
+        if(!day || departureFrom && day<departureFrom || departureThrough && day>departureThrough)return false;
+      }
+    }
     const query = search.trim().toLowerCase();
     return !query || [row.title,row.status,records.find(({id}) => id === row.customer_id)?.title,
       records.find(({id}) => id === row.location_id)?.title].some((value) => value?.toLowerCase().includes(query));
@@ -164,7 +176,7 @@ export function Workspace() {
           <button className="icon plain" aria-label="Dismiss status" onClick={() => setUpdate("")}><Glyph name="close" size={14}/></button></div>:null}
         {screen==="overview" ? profile.role==="customer" ? <TourGuestHome records={records} zone={zone} reload={refresh}/> : <Dashboard profile={profile} records={records} zone={zone} onOpen={open} onNavigate={navigate}
           onAdd={() => begin(app.focus[0])}/>:null}
-        {screen==="calendar" ? <OperationsCalendar records={records} zone={zone} onOpen={open} mode="tour"/>:null}
+        {screen==="calendar" ? <OperationsCalendar records={records} seats={seats} zone={zone} onOpen={open} refresh={refresh}/>:null}
         {screen==="reports" && operator ? <BusinessReport records={records} zone={zone} onOpen={open}/>:null}
         {screen==="team" && operator ? <Team team={team} records={records} profile={profile} mode={mode} refresh={refresh}/>:null}
         {entity ? <>
@@ -173,7 +185,14 @@ export function Workspace() {
             {operator ? <button className="button primary" type="button" onClick={() => begin(entity.key)}>
               <Glyph name="plus"/> New {entity.label.toLowerCase()}</button> : null}
           </div>
-          <RecordsTable key={entity.key} entity={entity} records={records} filtered={filtered} search={search} filter={filter}
+          {entity.key==="departure" && operator?<section className="panel v1-calendar-controls" aria-label="Departure filters">
+            <label className="field"><span>From date</span><input type="date" value={departureFrom} onChange={event=>setDepartureFrom(event.target.value)}/></label>
+            <label className="field"><span>Through date</span><input type="date" value={departureThrough} onChange={event=>setDepartureThrough(event.target.value)}/></label>
+            <label className="field"><span>Activity</span><select value={departureActivity} onChange={event=>setDepartureActivity(event.target.value)}>
+              <option value="">All activities</option>{records.filter(row=>row.kind==="activity").map(row=><option key={row.id} value={row.id}>{row.title}</option>)}</select></label>
+            <DepartureSeatFilter value={departureSeats} onChange={setDepartureSeats} refresh={refresh}/>
+          </section>:null}
+          <RecordsTable key={entity.key} entity={entity} records={records} seats={seats} filtered={filtered} search={search} filter={filter}
             zone={zone} operator={operator} older={showOlder} limit={limit} onSearch={setSearch} onFilter={setFilter}
             onOlder={setShowOlder} onLimit={() => setLimit((value) => value+35)} onOpen={open} reload={refresh}/>
         </>:null}
@@ -186,13 +205,13 @@ export function Workspace() {
 }
 
 type TableProps = {
-  entity:Entity; records:AppRecord[]; filtered:AppRecord[]; search:string;filter:string;zone:string;operator:boolean;older:boolean;limit:number;
+  entity:Entity; records:AppRecord[]; seats:Record<string,number>; filtered:AppRecord[]; search:string;filter:string;zone:string;operator:boolean;older:boolean;limit:number;
   onSearch:(value:string)=>void;onFilter:(value:string)=>void;onOlder:(value:boolean)=>void;onLimit:()=>void;
   onOpen:(record:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
 type ImportResult = {row:number;title:string;status:string;detail?:string};
 
-function RecordsTable({entity,records,filtered,search,filter,zone,operator,older,limit,onSearch,onFilter,onOlder,onLimit,onOpen,reload}:TableProps) {
+function RecordsTable({entity,records,seats,filtered,search,filter,zone,operator,older,limit,onSearch,onFilter,onOlder,onLimit,onOpen,reload}:TableProps) {
   const [importOpen,setImportOpen] = useState(false);
   const [file,setFile] = useState("");
   const [importResult,setImportResult] = useState<ImportResult[]>([]);
@@ -246,7 +265,8 @@ function RecordsTable({entity,records,filtered,search,filter,zone,operator,older
         return <tr key={row.id}>
           <td><button type="button" className="table-record" onClick={() => onOpen(row)}>
             <span className="record-mark"><Glyph name={entity.icon} size={17}/></span>
-            <span><strong>{row.title}</strong>{detail ? <small>{detail}</small>:null}</span></button></td>
+            <span><strong>{row.title}</strong>{detail ? <small>{detail}</small>:null}
+              {row.kind==="departure"&&seats[row.id]!==undefined?<small>{seats[row.id]===0?"Full":seats[row.id]+" seats left"}</small>:null}</span></button></td>
           <td><Status value={row.status}/></td>
           {hasSchedule ? <td className="nowrap">{displayDate(row.starts_at,stringValue(row.data.timezone)||zone)}</td>:null}
           {hasMoney ? <td className="numeric">{row.amount_cents ? Money(row.amount_cents) : "—"}</td>:null}
