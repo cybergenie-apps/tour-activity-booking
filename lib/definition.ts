@@ -60,6 +60,7 @@ export const definition: AppDefinition = {
       fields:[...activityFields,text("destination","Destination"),note("itinerary","Itinerary"),
         note("photos","Photo gallery","One HTTPS image URL | description per line."),select("type","Type",["Tour","Rental","Activity"],"Tour"),ref("waiver","Waiver template","waiver"),
         note("terms","Booking and cancellation terms"),count("duration","Typical minutes",90,1,1440),
+        note("booking_questions","Booking questions","One per line: Question | Text, Yes/No or Choice | Required or Optional | Comma-separated choices."),
         count("booking_cutoff_minutes","Stop sales this many minutes before departure",0,0,10080),
         count("booking_advance_days","Open booking this many days ahead (0 for anytime)",0,0,730),
         price("deposit_fixed","Fixed deposit (optional)"),{key:"deposit_percent",label:"Deposit percentage",type:"percent",default:0},

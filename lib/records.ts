@@ -8,6 +8,7 @@ import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
 import { allowedStates, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
 import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
+import { bookingQuestions } from "./booking-questions";
 
 export const definition: AppDefinition = appDefinition;
 const entities = new Map(definition.entities.map((entity) => [entity.key, entity]));
@@ -160,6 +161,7 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
+  if(entity.key==="activity")bookingQuestions(data.booking_questions);
   if(entity.key==="tour_template") {
     const subject=renderTourTemplate(stringValue(data.subject),tourMessageVariables);
     const body=renderTourTemplate(stringValue(data.body),tourMessageVariables);

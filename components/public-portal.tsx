@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { guestCalendar } from "@/lib/guest-calendar";
 import { TourParticipantWaivers } from "./tour-participant-waivers";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, PaymentPurpose, PortalView } from "@/lib/model";
@@ -94,6 +95,15 @@ export function PublicPortal({token}:{token:string}) {
         </div>
         {record.starts_at ? <div className="portal-date"><Glyph name="calendar"/> {displayDate(record.starts_at,zone)}
           {record.ends_at ? " – " + displayDate(record.ends_at,zone) : ""}</div> : null}
+        {record.kind==="reservation"&&["confirmed","checked_in"].includes(record.status)&&record.starts_at&&record.ends_at?
+          <button type="button" className="button subtle small" onClick={()=>{
+            const body=guestCalendar({id:record.id,starts_at:record.starts_at!,ends_at:record.ends_at!},new Date().toISOString());
+            const link=document.createElement("a");
+            link.href=URL.createObjectURL(new Blob([body],{type:"text/calendar;charset=utf-8"}));
+            link.download="tour-reservation.ics";
+            link.click();
+            window.setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+          }}>Download calendar event</button>:null}
         {record.hold_until && record.status !== "expired" ? <p className="muted">Hold expires {displayDate(record.hold_until,zone)}.</p> : null}
         <dl className="read-grid">
           {entity.fields.filter((field) => field.type !== "lines" && !["starts_at","ends_at"].includes(field.key) &&
