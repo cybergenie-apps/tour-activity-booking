@@ -1,6 +1,7 @@
 import { departureSeats } from "./tour-availability";
 import { autoBalanceView } from "./tour-auto-balance";
 import { tourWaivers } from "./tour-waivers";
+import { bookingQuestions,validateBookingAnswers } from "./booking-questions";
 import { acceptsTourBooking } from "./booking-window";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
@@ -55,7 +56,8 @@ export async function publicCatalog() {
       amount_cents:row.amount_cents,detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
       ),pay_later:byActivity.get(stringValue(row.data.activity))?.data.allow_pay_later===true,
-        waitlist_available:byActivity.get(stringValue(row.data.activity))?.data.auto_waitlist===true},
+        waitlist_available:byActivity.get(stringValue(row.data.activity))?.data.auto_waitlist===true,
+        booking_question_schema:JSON.stringify(bookingQuestions(byActivity.get(stringValue(row.data.activity))?.data.booking_questions))},
     }));
   }
   const options: {id:string; kind:string; activity:string; title:string; amount:number}[] = [];
@@ -102,6 +104,7 @@ export async function submitIntake(input: IntakeInput) {
   let deferPayment=false;
   let allowWaitlist=false;
   let waiverRevision:string|undefined;
+  let questions: {schema:string;answers:string}|undefined;
   const offer = input.offer ? await recordById(db,input.offer) : null;
   if (mode.catalog && (!offer || !publicRow(offer,mode))) {
     throw new AppError("Choose an available option from this list.",409,"OFFER");
@@ -123,6 +126,11 @@ export async function submitIntake(input: IntakeInput) {
     deferPayment=input.payLater;
     allowWaitlist=activity.data.auto_waitlist===true;
     if (activity.status !== "active") throw new AppError("This activity is no longer available.",409);
+    const fields=bookingQuestions(activity.data.booking_questions);
+    const schema=JSON.stringify(fields);
+    if((fields.length||input.data.booking_question_schema!==undefined)&&input.data.booking_question_schema!==schema)
+      throw new AppError("The trip questions changed. Review the current form.",409,"OFFER");
+    if(fields.length)questions={schema,answers:JSON.stringify(validateBookingAnswers(fields,input.data.booking_answers))};
     if (activity.data.waiver) {
       const waiver = await recordById(db,stringValue(activity.data.waiver));
       if (waiver.kind === "waiver" && waiver.status === "active") {
@@ -180,6 +188,10 @@ export async function submitIntake(input: IntakeInput) {
     if(mode.kind==="reservation" && !prepared.row.amount_cents && nextStatus==="pending")
       prepared=await prepareRecord(db,{id:prepared.row.id,kind:mode.kind,title,status:"confirmed",data});
     if(waiverRevision) prepared.row.data.waiver_template=waiverRevision;
+    if(questions) {
+      prepared.row.data.booking_question_schema=questions.schema;
+      prepared.row.data.booking_answers=questions.answers;
+    }
     return first(must(await db.rpc("app_create_intake",{
       p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,

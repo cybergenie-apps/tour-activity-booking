@@ -128,3 +128,19 @@ Publish **Guest email templates** to customize booking confirmation, cancellatio
 Filter **Calendar** or **Departures** by seats available. Both use the guest booking rules for shared equipment and guide capacity, and ignore expired checkout holds. **Departures** also supports a date range and activity. Update the counts after changes made by someone else with **Refresh seat counts**. Open a departure for scheduling and linked bookings.
 
 ![The operations calendar marks a departure full when another departure uses its shared boat.](screenshots/shared-capacity-calendar.png)
+
+### Ask booking questions for a trip
+
+Open an activity in **Tours and rentals** and add up to eight booking questions. Use one line per question. For example, use **Pickup point | Choice | Required | Pier A, Pier B**. Text and Yes/No questions use the first three fields. Guests answer once per booking. Staff can review the saved prompt and answer on the booking and departure manifest, including after the activity's questions change.
+
+![The reservation form asks for a pickup point and optional group notes.](screenshots/trip-booking-questions.png)
+
+### Record a no-show
+
+After a departure ends, open a confirmed booking and choose **Mark as no-show**. The manifest shows the attendance mark. Staff can remove it if they make a mistake. The mark records attendance independently of payment and reservation status.
+
+![A confirmed party has been marked as a no-show in the staff workspace.](screenshots/departure-no-show.png)
+
+### Save a reservation to a calendar
+
+Guests can download an iCalendar file from a confirmed reservation. It contains the current booking times and a generic event title. To update a saved event after a change, download the current version again.

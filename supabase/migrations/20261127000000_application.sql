@@ -929,3 +929,33 @@ $$;
 revoke all on function public.app_tour_report_rows(uuid,timestamptz,timestamptz,boolean) from public,anon,authenticated;
 grant execute on function public.app_tour_report_rows(uuid,timestamptz,timestamptz,boolean) to service_role;
 create index app_tour_paid_report on public.app_payments(paid_at,record_id) where status in ('paid','refunded');
+
+create function public.app_mark_tour_no_show(p_actor uuid,p_id uuid,p_version integer,p_mark boolean)
+returns public.app_records language plpgsql set search_path=public,pg_catalog as $$
+declare
+  reservation public.app_records;
+  end_at timestamptz;
+begin
+  select * into reservation from public.app_records where id=p_id and kind='reservation' for update;
+  if reservation.id is null or not exists(select 1 from public.app_profiles actor where actor.id=p_actor and actor.active
+    and (actor.role in ('owner','manager') or actor.role='staff' and
+      (actor.location_id is null or actor.location_id=reservation.location_id))) then
+    raise exception 'SCHEDULE: This booking is unavailable.';
+  end if;
+  if reservation.version<>p_version then raise exception 'STALE: Reopen this booking before changing attendance.'; end if;
+  if reservation.status<>'confirmed' then raise exception 'SCHEDULE: Choose a confirmed booking to record attendance.'; end if;
+  if p_mark then
+    select coalesce(reservation.ends_at,ends_at) into end_at from public.app_records
+      where id=reservation.parent_id and kind='departure' for share;
+    if end_at is null or end_at>now() then raise exception 'SCHEDULE: Wait until the departure ends to record a no-show.'; end if;
+  end if;
+  if p_mark=(reservation.data ? 'no_show_at') then return reservation; end if;
+  update public.app_records set data=case when p_mark then data||jsonb_build_object('no_show_at',now()) else data-'no_show_at' end,
+    version=version+1,updated_at=now() where id=p_id returning * into reservation;
+  insert into public.app_events(record_id,actor_id,type,detail)
+    values(p_id,p_actor,case when p_mark then 'attendance_no_show' else 'attendance_no_show_cleared' end,'{}');
+  return reservation;
+end;
+$$;
+revoke all on function public.app_mark_tour_no_show(uuid,uuid,integer,boolean) from public,anon,authenticated;
+grant execute on function public.app_mark_tour_no_show(uuid,uuid,integer,boolean) to service_role;

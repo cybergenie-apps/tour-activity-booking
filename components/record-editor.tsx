@@ -26,10 +26,12 @@ function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
 }
 
 import { EmbedSettings } from "./embed-settings";
+import { savedBookingAnswers } from "@/lib/booking-questions";
 
 export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab,setTab] = useState("details");
+  const [openedAt]=useState(()=>Date.now());
   const [title,setTitle] = useState(record?.title ?? initial?.title ?? "");
   const [status,setStatus] = useState(record?.status ?? initial?.status ?? entity.states[0]);
   const [data,setData] = useState<Record<string,unknown>>(() => beginning(entity,record,initial));
@@ -45,6 +47,10 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   const [billingAction,setBillingAction] = useState<"pause"|"resume"|"cancel"|null>(null);
   const [refundAmount,setRefundAmount] = useState("");
   const operator = isOperator(profile);
+  const bookingAnswers=operator?savedBookingAnswers(record?.data.booking_question_schema,record?.data.booking_answers):[];
+  const noShow=record?.status==="confirmed"&&!!record.data.no_show_at;
+  const departure=records.find(row=>row.id===record?.parent_id&&row.kind==="departure");
+  const endOfTour=Date.parse(record?.ends_at??departure?.ends_at??"");
   const editable = operator || profile.role === "vendor" && record?.kind === "ticket";
   const refZone = records.find(({id}) => id === data.location)?.data.timezone ?? record?.data.timezone;
   const timeZone = stringValue(refZone) || zone;
@@ -159,6 +165,18 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
       {error ? <Failure>{error}</Failure>:null}
       {notice ? <p className="notice" role="status">{notice}</p>:null}
       {tab==="details" ? <>
+        {bookingAnswers.length?<section className="panel-gap pad-divider">
+          <h3>Trip question answers</h3><dl className="read-grid">
+            {bookingAnswers.map(({key,label,value})=><div key={key}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
+        </section>:null}
+        {record?.kind==="reservation"&&operator&&record.status==="confirmed"&&(noShow||endOfTour<=openedAt)?
+          <section className="panel-gap notice"><strong>{noShow?"Marked as no-show":"Departure attendance"}</strong>
+            <p>Record attendance for this party.</p>
+            <button type="button" disabled={busy} className="button subtle" onClick={async()=>{
+              const saved=await run(()=>requestJson<AppRecord>("tour/attendance",{id:record.id,version:record.version,noShow:!noShow}));
+              if(saved){setNotice(noShow?"No-show removed.":"No-show recorded.");await onSave(saved);}
+            }}>{noShow?"Remove no-show mark":"Mark as no-show"}</button>
+          </section>:null}
         {editable ? <form id="record-form" onSubmit={save}>
           <div className="form-grid">
             <label className="field"><span>Name</span><input required value={title} maxLength={180} readOnly={!operator}

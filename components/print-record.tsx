@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { savedBookingAnswers } from "@/lib/booking-questions";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, AppRecord, Profile } from "@/lib/model";
 import { isOperator, stringValue } from "@/lib/model";
@@ -30,6 +31,10 @@ export function PrintRecord({id}:{id:string}) {
   const entity = app.entities.find(({key})=>key===record?.kind);
   const items = lineItems(record?.data.line_items);
   const related = rows.filter((row)=>row.parent_id===id);
+  const answers=new Map<string,ReturnType<typeof savedBookingAnswers>>(entity?.document==="Manifest"?related.map(row=>[
+    row.id,savedBookingAnswers(row.data.booking_question_schema,row.data.booking_answers),
+  ]):[]);
+  const showAnswers=[...answers.values()].some(items=>items.length>0);
   const zone = stringValue(record?.data.timezone) || "America/Los_Angeles";
   const customer = rows.find((row)=>row.id===record?.customer_id);
   return <main className="print-frame">
@@ -58,14 +63,16 @@ export function PrintRecord({id}:{id:string}) {
       {record.data.signed_name ? <p className="notice">Accepted by {stringValue(record.data.signed_name)} · {displayDate(stringValue(record.data.signed_at),zone)}</p>:null}
       {related.length ? <><h2>{entity?.document==="Manifest" ? "Guest manifest" : entity?.document==="Roster" ? "Attendance roster" : "Linked work"}</h2>
         <table><thead><tr><th>Item</th><th>Customer or assignee</th><th>Status</th>
-          {entity?.document==="Manifest"?<><th>Guests</th><th>Waiver</th></>:null}</tr></thead>
-          <tbody>{related.map((row)=><tr key={row.id}><td>{row.title}</td><td>{rows.find((item)=>item.id===row.customer_id)?.title ?? "—"}</td><td>{row.status}</td>
+          {entity?.document==="Manifest"?<><th>Guests</th><th>Waiver</th>{showAnswers?<th>Trip answers</th>:null}</>:null}</tr></thead>
+          <tbody>{related.map((row)=><tr key={row.id}><td>{row.title}</td><td>{rows.find((item)=>item.id===row.customer_id)?.title ?? "—"}</td>
+            <td>{row.status==="confirmed"&&row.data.no_show_at?"No-show":row.status}</td>
             {entity?.document==="Manifest"?<><td>{String(row.data.quantity??1)}</td><td>
               {row.data.waiver_text?((Number(row.data.participants_signed_count??0)>=Number(row.data.quantity??1))?
                 "Signed":String(row.data.participants_signed_count??0)+" of "+String(row.data.quantity??1)+" signed"):"No waiver"}
               {manifest.filter(item=>item.reservation_id===row.id).map(item=><small key={item.position} className="manifest-signature">
                 {item.position}. {item.participant} · Signed by {item.signer}</small>)}
-            </td></>:null}
+            </td>{showAnswers?<td>{answers.get(row.id)?.map(item=>
+              <small key={item.key} className="manifest-signature"><strong>{item.label}</strong> · {item.value}</small>)}</td>:null}</>:null}
           </tr>)}</tbody></table></>:null}
     </article>}
   </main>;

@@ -1,5 +1,6 @@
 import { cancelAutoBalance,processTourAutoBalances } from "@/lib/tour-auto-balance";
 import { departureSeats } from "@/lib/tour-availability";
+import { changeTourAttendance } from "@/lib/tour-attendance";
 import { businessReport } from "@/lib/business-report";
 import { signTourWaiver } from "@/lib/tour-waivers";
 import { guestBookingLink,guestMove,guestMoveChoices } from "@/lib/tour-guest";
@@ -172,6 +173,10 @@ async function handlePost(request:Request, path:string[]) {
   const profile = await actor();
   switch (action) {
     case "tour/guest/item": return appResponse(await guestBookingLink(profile,parse(z.object({id:uuid}),input).id));
+    case "tour/attendance": {
+      const body=parse(z.object({id:uuid,version:z.number().int().positive(),noShow:z.boolean()}),input);
+      return appResponse(await changeTourAttendance(profile,body.id,body.version,body.noShow));
+    }
     case "tour/guest/move": return appResponse(await guestMove(profile,input));
     case "record": {
       const body = parse(draftSchema,input);

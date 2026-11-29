@@ -540,3 +540,85 @@ test("trend totals split booked travel, receipts, and refunds delivered out of o
   expect((await download).suggestedFilename()).toBe("tour-trends.csv");
   await page.screenshot({path:"artifacts/operations-report.png",animations:"disabled",fullPage:true});
 });
+
+testWithGuest("trip questions are validated, retained privately, and the guest can save a calendar event",async ({page,guest})=>{
+  await signIn(page);
+  async function put(draft:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:draft});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const activity=await put({kind:"activity",title:"Waterfront wildlife tour",status:"active",data:{location:fixture.ids.site,
+    public:true,allow_pay_later:true,booking_questions:"Departure pickup | Choice | Required | Pier A, Pier B\nGroup notes | Text | Optional"}});
+  const departure=await put({kind:"departure",title:"Waterfront wildlife trip",status:"open",data:{location:fixture.ids.site,activity:activity.id,
+    public:true,capacity:3,amount:"65",starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd}});
+  const catalog=(await (await guest.request.get("/api/public")).json()).catalog.reservation;
+  const schema=catalog.find((row:{id:string})=>row.id===departure.id).detail.booking_question_schema;
+  const name="Jamie Calendar Guest";
+  const email=uniqueEmail("tour-questions");
+  const invalid={requestId:randomUUID(),mode:"reservation",offer:departure.id,name,email,payLater:true,
+    data:{quantity:1,booking_question_schema:schema,booking_answers:{q0:"Unavailable pier"}}};
+  expect((await guest.request.post("/api/intake",{data:invalid})).status()).toBe(400);
+  expect((await guest.request.post("/api/intake",{data:{...invalid,data:{...invalid.data,booking_question_schema:"[]"}}})).status()).toBe(409);
+  await guest.goto("/request?mode=reservation&offer="+departure.id);
+  await contact(guest,name,email);
+  await guest.getByRole("combobox",{name:"Departure pickup"}).selectOption("Pier B");
+  await guest.getByRole("textbox",{name:"Group notes"}).fill("Arriving by ferry.");
+  await guest.getByRole("checkbox",{name:"Pay later",exact:true}).check();
+  await guest.getByRole("group",{name:"Trip questions"}).scrollIntoViewIfNeeded();
+  await guest.screenshot({path:"artifacts/trip-booking-questions.png",animations:"disabled",fullPage:true});
+  await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
+  const calendar=guest.getByRole("button",{name:"Download calendar event",exact:true});
+  await expect(calendar).toBeVisible();
+  const [download]=await Promise.all([guest.waitForEvent("download"),calendar.click()]);
+  expect(download.suggestedFilename()).toBe("tour-reservation.ics");
+  const contents=readFileSync(await download.path(),"utf8");
+  expect(contents).toContain("DTSTART:"+new Date(departure.starts_at!).toISOString().replace(/[-:]/g,"").replace(".000Z","Z"));
+  expect(contents).not.toContain(email);
+  expect(contents).not.toContain(name);
+  const token=new URL(guest.url()).pathname.split("/").at(-1)!;
+  const portal=await (await guest.request.get("/api/portal?token="+token)).json();
+  expect(portal.data.booking_answers).toBeUndefined();
+  expect((await guest.request.get("/api/workspace")).status()).toBe(401);
+  await put({kind:"activity",id:activity.id,title:activity.title,version:activity.version,
+    data:{booking_questions:"New pickup text | Text | Required"}});
+  await page.goto("/workspace?record="+portal.id);
+  await expect(dialog(page).getByText("Pier B",{exact:true})).toBeVisible();
+  await expect(dialog(page).getByText("Departure pickup",{exact:true})).toBeVisible();
+  await page.goto("/workspace/print?id="+departure.id);
+  await expect(page.getByText("Pier B",{exact:false})).toBeVisible();
+});
+
+testWithGuest("no-show records attendance after a departure without altering bookings or payments",async ({page,guest})=>{
+  await signIn(page);
+  const {admin,must}=await import("../../lib/database");
+  if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
+    throw new Error("This regression uses disposable local Supabase.");
+  const db=admin();
+  const now=Date.now();
+  const past=new Date(now-2*86400000).toISOString(), end=new Date(now-86400000).toISOString();
+  const location=fixture.ids.site;
+  const departure=randomUUID(),reservation=randomUUID();
+  must(await db.from("app_records").insert([
+    {id:departure,title:"Harbor morning cruise",kind:"departure",status:"completed",location_id:location,
+      starts_at:past,ends_at:end,data:{capacity:3}},
+    {id:reservation,title:"Recorded party",kind:"reservation",status:"confirmed",location_id:location,parent_id:departure,
+      starts_at:past,ends_at:end,amount_cents:6500,data:{quantity:1,paid_cents:6500}},
+  ],{defaultToNull:false}));
+  const charge=randomUUID();
+  must(await db.from("app_payments").insert({id:charge,record_id:reservation,purpose:"booking",amount:6500,
+    status:"paid",currency:"usd",paid_at:past}));
+  const body={id:reservation,version:1,noShow:true};
+  expect((await guest.request.post("/api/tour/attendance",{data:body})).status()).toBe(401);
+  await page.goto("/workspace?record="+reservation);
+  await dialog(page).getByRole("button",{name:"Mark as no-show",exact:true}).click();
+  await expect(dialog(page).getByText("Marked as no-show",{exact:true})).toBeVisible();
+  await page.screenshot({path:"artifacts/departure-no-show.png",animations:"disabled",fullPage:true});
+  const saved=must(await db.from("app_records").select("status,data,amount_cents,version").eq("id",reservation).single())!;
+  expect(saved).toMatchObject({status:"confirmed",amount_cents:6500,version:2,data:{paid_cents:6500,no_show_at:expect.any(String)}});
+  expect(must(await db.from("app_payments").select("status,amount,refunded").eq("id",charge).single()))
+    .toEqual({status:"paid",amount:6500,refunded:0});
+  await dialog(page).getByRole("button",{name:"Remove no-show mark",exact:true}).click();
+  await expect(dialog(page).getByRole("button",{name:"Mark as no-show",exact:true})).toBeVisible();
+  expect((await page.request.post("/api/tour/attendance",{data:body})).status()).toBe(409);
+});

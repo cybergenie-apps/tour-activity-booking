@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
 import { stringValue } from "@/lib/model";
+import { savedQuestions } from "@/lib/booking-questions";
 import { ApiError, defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
 
 const app:AppDefinition = definition;
@@ -26,6 +27,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
   const [waitlist,setWaitlist] = useState(true);
   const [payLater,setPayLater]=useState(false);
   const [data,setData] = useState<Record<string,unknown>>({});
+  const [bookingAnswers,setBookingAnswers]=useState<Record<string,string>>({});
   const [file,setFile] = useState<File|null>(null);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
@@ -41,6 +43,8 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
   const entity = app.entities.find((item) => item.key === mode.kind)!;
   const offers = catalog?.catalog[mode.key] ?? [];
   const selected = offers.find((item) => item.id === offer);
+  const questionSchema=stringValue(selected?.detail.booking_question_schema);
+  const bookingQuestions=savedQuestions(questionSchema);
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
   const soldOut = selected?.available === 0 && selected.detail.waitlist_available!==true;
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
@@ -55,7 +59,8 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
     try {
       const result = await requestJson<{portal:string}>("intake",{
         requestId:requestId.current,mode:mode.key,offer:offer || undefined,name,email,phone,smsConsent:consent,
-        data:withDefaults,waitlist,payLater:selected?.detail.pay_later===true && payLater,passToken:mode.pass ? pass : undefined,
+        data:{...withDefaults,...(questionSchema?{booking_question_schema:questionSchema,booking_answers:bookingAnswers}:{})},
+        waitlist,payLater:selected?.detail.pay_later===true && payLater,passToken:mode.pass ? pass : undefined,
       });
       if (file) {
         try { await sendFile(file,{token:result.portal.split("/").at(-1)}); }
@@ -69,7 +74,10 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       setError(messageOf(error));
       if (error instanceof ApiError && (error.code === "CAPACITY" || error.code === "SCHEDULE" || error.code === "OFFER")) {
         const updated = await requestJson<CatalogResponse>("public").catch(() => null);
-        if (updated) setCatalog(updated);
+        if (updated) {
+          setCatalog(updated);
+          if(error.code==="OFFER")setBookingAnswers({});
+        }
       }
     } finally { setBusy(false); }
   }
@@ -82,7 +90,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       {app.intake.length > 1 ? <div className="tab-list" aria-label="Choose a request type">
         {app.intake.map((item) => <button type="button" key={item.key} aria-pressed={mode.key === item.key}
           className={mode.key === item.key ? "selected" : ""} onClick={() => {
-            setMode(item);setOffer("");setData({});setSavedLink("");setError("");requestId.current=null;
+            setMode(item);setOffer("");setData({});setBookingAnswers({});setSavedLink("");setError("");requestId.current=null;
           }}>{item.label}</button>)}
       </div> : null}
       {pass && mode.pass ? <p className="notice">A membership or class pass is linked. Use the email on that pass.</p> : null}
@@ -97,7 +105,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
         {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}
           data-sold-out={item.available === 0 || undefined}>
           <input type="radio" name="offer" value={item.id} checked={offer === item.id} required disabled={item.available===0&&item.detail.waitlist_available!==true}
-            onChange={() => {setOffer(item.id);setData({});requestId.current=null;setError("");}}/>
+            onChange={() => {setOffer(item.id);setData({});setBookingAnswers({});requestId.current=null;setError("");}}/>
           <span><strong>{item.title}</strong>
             {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
             {item.description ? <small>{item.description}</small> : null}</span>
@@ -131,6 +139,18 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
           <input type="file" aria-label="Photo (optional)" aria-describedby="ticket-photo-help" accept="image/png,image/jpeg,image/webp" onChange={(event) => setFile(event.target.files?.[0] ?? null)}/>
           <small id="ticket-photo-help">Use a photo smaller than 4 MB.</small></label> : null}
       </div>
+      {bookingQuestions.length?<fieldset className="catalog-group panel-gap">
+        <legend>Trip questions</legend>
+        <div className="form-grid">{bookingQuestions.map(field=>{
+          const set=(value:string)=>setBookingAnswers(previous=>({...previous,[field.key]:value}));
+          return <label key={field.key} className="field"><span>{field.label}</span>{field.type==="text"?
+            <input maxLength={200} value={bookingAnswers[field.key]??""} required={field.required} onChange={event=>set(event.target.value)}/>:
+            <select value={bookingAnswers[field.key]??""} required={field.required} onChange={event=>set(event.target.value)}>
+              <option value="">Choose an answer</option>
+              {(field.type==="yes/no"?["Yes","No"]:field.choices).map(item=><option key={item}>{item}</option>)}
+            </select>}</label>;
+        })}</div>
+      </fieldset>:null}
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
       <div className="actions">
         <button className="button primary" type="submit" disabled={busy || !!savedLink || !!mode.catalog && (!selected || soldOut)}>
