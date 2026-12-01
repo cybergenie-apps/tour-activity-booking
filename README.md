@@ -1,10 +1,25 @@
 # Tour Booking
 
-Self-hostable booking for tours, activities, and rentals. Source-available under [Elastic License 2.0](LICENSE).
+Tour Booking is for independent tour, activity and fixed-slot rental operators. Publish trips and departures, share capacity across resources, sell different traveler tiers and add-ons, collect deposits and balances, handle waitlists and waivers, and check guests in against a manifest. It can cover the direct-booking workflow teams buy FareHarbor or Bókun for.
 
-[Setup](docs/DEPLOY.md) · [Features](docs/FEATURES.md) · [Screenshots](docs/FEATURES.md#workflow-screenshots) · [Contribute](CONTRIBUTING.md)
+[Features and screenshots](docs/FEATURES.md) · [Compare alternatives](docs/COMPARISON.md) · [Setup](docs/DEPLOY.md) · [Contribute](CONTRIBUTING.md) · [Elastic License 2.0](LICENSE)
 
-Copy into Codex, Claude Cowork, or another agent:
+## Run it locally or deploy it
+
+Try the [seeded demo locally](docs/DEPLOY.md#try-it-locally) with Node 24 and Docker. No cloud accounts are needed. For a hosted installation, use the [setup guide](docs/DEPLOY.md#accounts-for-a-hosted-installation) to connect the services below.
+
+| Service | When you need it and what the free tier covers |
+| --- | --- |
+| Supabase | Required for your database, sign-in and files. Free includes 500 MB of database space, 50,000 monthly active users, 5 GB of uncached egress, 1 GB of file storage and up to two active Free projects. Low-activity projects can pause after seven days. [Supabase plans](https://supabase.com/pricing) |
+| Vercel | The documented host. Use Pro or Enterprise for the included five-minute cron schedule. An eligible personal, noncommercial evaluation can use Hobby with the [daily schedule](docs/DEPLOY.md#daily-scheduling-on-vercel-hobby). Hobby includes 1 million function invocations. [Hobby](https://vercel.com/docs/plans/hobby) · [Cron limits](https://vercel.com/docs/schedules/cron-jobs/usage-and-pricing) |
+| Resend and a domain | Configure DNS for a sender you control to enable live app email and SMTP for sign-in links and invitations. Free allows 100 emails/day and 3,000/month. Domain registration is separate. [Resend plans](https://resend.com/pricing?product=transactional) |
+| Twilio | Optional for SMS and call forwarding. The 30-day trial lists 100 SMS and 75 call minutes for testing, with verified numbers and country restrictions. Production numbers, usage and applicable registration or carrier fees are billed. [Trial limits](https://www.twilio.com/docs/usage/trials) |
+| Stripe | Optional for online checkout and balance collection. Use a free [sandbox](https://docs.stripe.com/testing) with no real charges. U.S. Standard Payments charges 2.9% + 30¢ per successful domestic card transaction. [Stripe pricing](https://stripe.com/us/pricing) |
+| Google OAuth | Optional for Google sign-in. Create an OAuth client in your Google Cloud project. Access follows its consent settings and the app’s user permissions. [Configuration](https://supabase.com/docs/guides/auth/social-login/auth-google) |
+
+### Set up with a coding agent
+
+Paste this into Codex, Claude Cowork, or another coding agent.
 
 > Help me deploy this app for my business. Read `AGENTS.md` and `docs/DEPLOY.md`, then run the seeded demo and tests. Walk me through opening the required accounts. Have me enter secrets directly in the provider dashboard if needed. Verify the main workflow in test mode before enabling live services.
 

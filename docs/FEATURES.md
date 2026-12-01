@@ -2,6 +2,29 @@
 
 Self-hostable booking for tours, activities, and rentals. Start with the synthetic demo in the [deployment guide](DEPLOY.md).
 
+## Contents
+
+- [Feature overview](#feature-overview)
+- [Daily work](#daily-work)
+- [Live departure availability](#live-departure-availability)
+- [Workflow screenshots](#workflow-screenshots)
+- [Shared features](#shared-features)
+- [How to verify](#how-to-verify)
+- [Workflow references](#workflow-references)
+- [Rolling schedule rules](#rolling-schedule-rules)
+- [Booking windows and pre-departure email](#booking-windows-and-pre-departure-email)
+- [Website booking widget](#website-booking-widget)
+- [Traveler pricing and coupons](#traveler-pricing-and-coupons)
+- [Trips, guests and payments](#trips-guests-and-payments)
+- [Updated workflow screenshots](#updated-workflow-screenshots)
+- [Supported features](#supported-features)
+
+## Feature overview
+
+- **Sell departures directly**. Publish trip pages and website embeds with live availability, booking windows, traveler pricing and coupons.
+- **Manage guests and capacity**. Coordinate shared resources, checkout holds, waitlists, booking changes, signed waivers and check-in.
+- **Reconcile the trip**. Track deposits, balances, refunds, receipts and booking trends by trip or destination.
+
 ## Daily work
 
 - Publish a catalog of upcoming departures. Set activity types, price tiers, add-ons, fees, taxes, and coupon dates. Assign a capacity to each departure and each shared boat, piece of equipment, or guide pool. A resource's capacity represents concurrent guest places it can serve.
@@ -71,9 +94,7 @@ The browser suite checks the final seat, participant waiver and manifest, a mixe
 
 ## Workflow references
 
-[FareHarbor](https://fareharbor.com/) · [FareHarbor manifest](https://help.fareharbor.com/hc/en-us/articles/58719784405531-New-Manifest-overview) · [Bókun resources](https://www.bokun.io/resource-management) · [Checkfront waivers](https://www.checkfront.com/features/waivers/) · [FareHarbor online booking settings](https://help.fareharbor.com/hc/en-us/articles/40897479531931-Updating-an-item-s-online-booking-settings) · [FareHarbor reservation timer](https://help.fareharbor.com/hc/en-us/articles/40897508706715-Reservation-timer)
-
-The shared scope covers day-to-day first-party workflows. Vendor-operated marketplaces, live OTA and accounting sync, native mobile apps, payroll, and general-purpose website builders are separate products or integrations.
+See the [comparison with other tools](COMPARISON.md) for examples of where the workflows overlap.
 
 ## Rolling schedule rules
 
@@ -144,3 +165,12 @@ After a departure ends, open a confirmed booking and choose **Mark as no-show**.
 ### Save a reservation to a calendar
 
 Guests can download an iCalendar file from a confirmed reservation. It contains the current booking times and a generic event title. To update a saved event after a change, download the current version again.
+
+## Supported features
+
+- **Catalog and schedule**. Public trip discovery, destination and itinerary details, images with alt text, trip inquiries and conversion, website booking widgets, departure availability, shared resource capacity, booking cutoffs, weekly and monthly schedule rules and blackout dates.
+- **Reservations and pricing**. Expiring checkout holds, public availability calendar, waitlists and capacity offers, party sizes and traveler tiers, add-ons, coupons with limits, fees and taxes, fixed and percentage deposits, pay-later holds, and trip-specific booking questions.
+- **Guest and field operations**. Guest booking links and linked accounts, eligible same-price departure moves, staff review of other change requests, cancellations, no-shows, per-participant versioned waivers, check-in signature checks, printable manifests and add-to-calendar links.
+- **Payments and communication**. Stripe checkout and refund reconciliation, signed provider events, balance payment links, offline tenders and reversals, opt-in automatic balance charges with amount cap and date, published email templates, pre-departure reminders and suppression of stale queued reminders.
+- **Reporting**. Capacity, bookings and booking source, dated booking value and payment receipts, refund activity, daily and monthly trends by trip or destination, CSV summaries and detail.
+- **Access and communication**. Private staff workspace and scoped locations and roles, invite-based Supabase email or optional Google sign-in, responsive pages, expiring customer links, activity logs, private attachments, record-level access, Resend email, consent-based two-way Twilio SMS with delivery status and STOP/START, optional forwarding to a business phone, mapped CSV previews and exports, and local provider simulation.
