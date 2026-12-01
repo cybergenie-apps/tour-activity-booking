@@ -1,4 +1,4 @@
-# Tour Booking
+# Tour Booking: Tour and Activity Booking Software
 
 Tour Booking is for independent tour, activity and fixed-slot rental operators. Publish trips and departures, share capacity across resources, sell different traveler tiers and add-ons, collect deposits and balances, handle waitlists and waivers, and check guests in against a manifest. It can cover the direct-booking workflow teams buy FareHarbor or Bókun for.
 
@@ -32,3 +32,21 @@ The documented cloud setup uses Vercel for hosting, Supabase for data and sign-i
 | Twilio | Optional for SMS and call forwarding. The 30-day trial lists 100 SMS and 75 call minutes for testing, with verified numbers and country restrictions. Production numbers, usage and applicable registration or carrier fees are billed. [Trial limits](https://www.twilio.com/docs/usage/trials) |
 | Stripe | Optional for online checkout and balance collection. Use a free [sandbox](https://docs.stripe.com/testing) with no real charges. U.S. Standard Payments charges 2.9% + 30¢ per successful domestic card transaction. [Stripe pricing](https://stripe.com/us/pricing) |
 | Google OAuth | Optional for Google sign-in. Create an OAuth client in your Google Cloud project. Access follows its consent settings and the app’s user permissions. [Configuration](https://supabase.com/docs/guides/auth/social-login/auth-google) |
+
+## Common questions
+
+### Can guests book a tour departure and sign a waiver online?
+
+Yes. Guests choose a published departure, book against available capacity, and sign waivers. Operators can see waiver status and check guests in from the manifest. [See the workflow and screenshots](docs/FEATURES.md#workflow-screenshots).
+
+### Can I try it without cloud accounts?
+
+Yes. Run the seeded demo with Node 24, npm, and Docker. It uses fictional data and simulated integrations. [Local setup](docs/DEPLOY.md#run-it-locally)
+
+### What do I need to self-host it?
+
+The hosted setup uses Vercel and Supabase. The documented email setup uses Resend for invitations, sign-in links, and app email. You can run the app for your own business with no software license fee under [Elastic License 2.0](LICENSE). Hosting and provider fees may apply. [Cloud setup and account requirements](docs/DEPLOY.md#deploy-to-the-cloud)
+
+## Managed software by Cyber Genie
+
+Visit [Cyber Genie](https://getcybergenie.com/) for managed small business software and custom builds.
