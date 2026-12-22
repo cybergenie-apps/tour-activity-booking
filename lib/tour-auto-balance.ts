@@ -1,3 +1,4 @@
+import {guestContact} from "./guest-contact";
 import Stripe from "stripe";
 import { admin,integrationsMode,must } from "./database";
 import { portalRecord } from "./intake";
@@ -60,8 +61,8 @@ export async function processTourAutoBalances() {
       if(state!=="fallback")return;
       const row=await recordById(db,job.reservation_id);
       if(row.status!=="confirmed"||!row.starts_at||!row.customer_id)return;
-      const contact=await recordById(db,row.customer_id);
-      if(contact.data.email)await queueMessage(row,{channel:"email",subject:"Please pay your remaining booking balance",
+      const contact=await guestContact(db,row);
+      if(contact?.email)await queueMessage(row,{channel:"email",subject:"Please pay your remaining booking balance",
         body:"The scheduled charge could not be completed. Open your booking to pay the remaining balance.",
         link:true,expectedStart:row.starts_at,dedup:"tour-auto-fallback:"+job.charge_id,messageType:"automatic_fallback"});
     }

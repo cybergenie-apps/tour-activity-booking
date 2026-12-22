@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { TourTemplatePreview } from "./tour-template-preview";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft, ReferenceRecord } from "@/lib/model";
-import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
+import { allowedStates, isOperator, locationScope, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
 import { OfflineReceipts } from "./offline-receipts";
 import { centsInput, fieldToDraft } from "@/lib/validation";
@@ -185,7 +185,7 @@ export function RecordEditor({entity,record,initial,records,shared,people,profil
               {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
             {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
               field={field} timezone={timeZone} value={data[field.key]} records={[...records,...shared]} people={people}
-              change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
+              change={(value)=>setData((before)=>({...before,[field.key]:value,...(entity.key==="customer"&&["email","phone"].includes(field.key)?{contact_verified:false}:{})}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
               <div className="actions"><select id="price-book-select" value={priceItem} onChange={(event)=>setPriceItem(event.target.value)}>
@@ -298,7 +298,7 @@ export function RecordEditor({entity,record,initial,records,shared,people,profil
               <label className="toggle-line wide"><input name="link" type="checkbox" defaultChecked/><span>Include customer link</span></label>
             </div>
             <div className="actions"><button className="button primary" disabled={busy||!record.customer_id} type="submit">Queue message</button>
-              {mode==="demo"?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
+              {mode==="demo"&&!locationScope(profile)?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
                 void run(async()=>{setLoading(true);try{await requestJson("outbox/run",{});await updateDetails();setNotice("Local queue processed.");}
                 finally{setLoading(false);}});
               }}>{loading?"Processing…":"Process local queue"}</button>:null}

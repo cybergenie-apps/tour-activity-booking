@@ -96,6 +96,7 @@ export function Workspace() {
   </div>;
 
   const {profile,records,shared,team,seats,zone,mode} = data;
+  const references=[...records,...shared];
   const operator = isOperator(profile);
   const entity = app.entities.find((entry) => entry.key === screen);
   const current = entity ? records.filter((item) => item.kind === entity.key) : [];
@@ -113,7 +114,7 @@ export function Workspace() {
       }
     }
     const query = search.trim().toLowerCase();
-    return !query || [row.title,row.status,records.find(({id}) => id === row.customer_id)?.title,
+    return !query || [row.title,row.status,references.find(({id}) => id === row.customer_id)?.title,
       records.find(({id}) => id === row.location_id)?.title].some((value) => value?.toLowerCase().includes(query));
   });
   const screenName = entity?.plural ?? ({overview:"Overview",calendar:"Calendar",reports:"Reports",team:"Team access"}[screen] || app.title);
@@ -192,7 +193,7 @@ export function Workspace() {
               <option value="">All activities</option>{[...records,...shared].filter(row=>row.kind==="activity").map(row=><option key={row.id} value={row.id}>{row.title}</option>)}</select></label>
             <DepartureSeatFilter value={departureSeats} onChange={setDepartureSeats} refresh={refresh}/>
           </section>:null}
-          <RecordsTable key={entity.key} entity={entity} records={records} seats={seats} filtered={filtered} search={search} filter={filter}
+          <RecordsTable key={entity.key} entity={entity} records={references} seats={seats} filtered={filtered} search={search} filter={filter}
             zone={zone} operator={operator} older={showOlder} limit={limit} onSearch={setSearch} onFilter={setFilter}
             onOlder={setShowOlder} onLimit={() => setLimit((value) => value+35)} onOpen={open} reload={refresh}/>
         </>:null}
@@ -205,7 +206,7 @@ export function Workspace() {
 }
 
 type TableProps = {
-  entity:Entity; records:AppRecord[]; seats:Record<string,number>; filtered:AppRecord[]; search:string;filter:string;zone:string;operator:boolean;older:boolean;limit:number;
+  entity:Entity; records:ReferenceRecord[]; seats:Record<string,number>; filtered:AppRecord[]; search:string;filter:string;zone:string;operator:boolean;older:boolean;limit:number;
   onSearch:(value:string)=>void;onFilter:(value:string)=>void;onOlder:(value:boolean)=>void;onLimit:()=>void;
   onOpen:(record:AppRecord)=>void;reload:()=>Promise<unknown>;
 };

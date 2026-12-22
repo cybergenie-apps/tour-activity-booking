@@ -123,8 +123,15 @@ test("a manager with an assigned location works within that location",async ({pa
   const csv=await page.request.get("/api/export?kind=location");
   expect(csv.ok()).toBeTruthy();
   expect(await csv.text()).not.toContain("North location");
-  const dates="from=2026-12-01&through=2026-12-31";
-  expect((await page.request.get("/api/business-report?"+dates+"&location="+fixture.ids.site)).ok()).toBeTruthy();
+  const dates="from="+new Date(Date.now()-86400000).toISOString().slice(0,10)+"&through="+new Date(Date.now()+60*86400000).toISOString().slice(0,10);
+  for(const location of ["","&location="+fixture.ids.site]) {
+    const report=await page.request.get("/api/business-report?"+dates+location);
+    expect(report.ok()).toBeTruthy();
+    const {rows}=await report.json() as {rows:{record_id:string}[]};
+    expect(rows.some(row=>row.record_id===fixture.ids.sharedBooking)).toBeTruthy();
+    expect(rows.some(row=>row.record_id===fixture.ids.remoteBooking)).toBeFalsy();
+  }
+  expect((await page.request.post("/api/outbox/run",{data:{}})).status()).toBe(403);
   expect((await page.request.get("/api/business-report?"+dates+"&location="+fixture.ids.remote)).status()).toBe(403);
   expect((await page.request.post("/api/record",{data:{id:fixture.ids.remote,kind:"location",title:"Remote edit",version:1}})).status()).toBe(404);
   expect((await page.request.post("/api/team",{data:{name:"Synthetic staff",email:uniqueEmail("team"),role:"staff",location:fixture.ids.remote}})).status()).toBe(403);

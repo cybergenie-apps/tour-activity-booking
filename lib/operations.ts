@@ -61,6 +61,8 @@ export async function inviteTeam(
     if (!input.customer) throw new AppError("Choose the contact to link to this account.");
     const contact = await recordById(db,input.customer);
     if (!await canLinkContact(db,profile,contact)) throw new AppError("Choose an accessible contact to link to this account.",403,"ACCESS");
+    if(contact.data.contact_verified!==true || stringValue(contact.data.email).toLowerCase()!==input.email.toLowerCase())
+      throw new AppError("Verify the guest contact and use its confirmed email before inviting an account.",409,"CONSENT");
   }
   if (integrationsMode() !== "live") throw new AppError("Team invitations use your configured Supabase mail setup.",409);
   const url = process.env.APP_URL;

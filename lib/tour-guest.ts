@@ -1,3 +1,4 @@
+import {guestContact} from "./guest-contact";
 import { z } from "zod";
 import { admin,must } from "./database";
 import { newToken,publicCatalog,tokenHash } from "./intake";
@@ -50,8 +51,8 @@ export async function guestMove(profile:Profile,input:unknown) {
   if(prepared.row.amount_cents!==booking.amount_cents) throw new AppError("This date changes the price. Request an operator review.",409);
   const saved=await writePrepared(db,prepared,undefined,{origin:"guest_move"});
   if(saved.customer_id && saved.starts_at) {
-    const contact=await recordById(db,saved.customer_id);
-    if(contact.data.email) {
+    const contact=await guestContact(db,saved);
+    if(contact?.email) {
       await queueMessage(saved,{channel:"email",subject:"Your departure has moved",body:"Your booking now uses "+destination.title+".",
         link:true,dedup:"tour-move:"+saved.id+":"+saved.version,expectedStart:saved.starts_at,messageType:"move"});
     }
@@ -74,8 +75,8 @@ export async function processTourWaitlist() {
       const prepared=await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,status},row);
       const saved=await writePrepared(db,prepared,undefined,{origin:"waitlist_offer"});
       if(saved.customer_id && saved.starts_at) {
-        const contact=await recordById(db,saved.customer_id);
-        if(contact.data.email) await queueMessage(saved,{
+        const contact=await guestContact(db,saved);
+        if(contact?.email) await queueMessage(saved,{
           channel:"email",subject:"A spot opened for your departure",body:status==="pending"?
             "Open your booking and pay within 30 minutes to keep your places.":"Your places are now reserved.",
           link:true,dedup:"tour-waitlist:"+saved.id+":"+saved.version,expectedStart:saved.starts_at,messageType:"waitlist",

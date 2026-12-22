@@ -65,6 +65,7 @@ export type MessageRow = {
   last_error: string | null;
   provider_id: string | null;
   attempts: number;
+  dedup_key?:string|null;
   template_revision?:string|null;
   expected_start?: string | null;
   message_type?:"reminder"|"waitlist"|"move"|"balance"|"confirmation"|"cancellation"|"automatic_fallback"|null;

@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { savedBookingAnswers } from "@/lib/booking-questions";
 import { definition } from "@/lib/definition";
-import type { AppDefinition, AppRecord, Profile } from "@/lib/model";
+import type { AppDefinition, AppRecord, Profile, ReferenceRecord } from "@/lib/model";
 import { isOperator, stringValue } from "@/lib/model";
 import { displayDate, displayDetail, Failure, Glyph, lineItems, messageOf, Money, requestJson, Status } from "./ui";
 
@@ -12,14 +12,15 @@ const app:AppDefinition = definition;
 
 export function PrintRecord({id}:{id:string}) {
   const [rows,setRows] = useState<AppRecord[]>([]);
+  const [shared,setShared]=useState<ReferenceRecord[]>([]);
   const [manifest,setManifest]=useState<{reservation_id:string;position:number;participant:string;signer:string}[]>([]);
   const [error,setError] = useState("");
   useEffect(() => {
     let current = true;
-    requestJson<{records:AppRecord[];profile:Profile}>("workspace").then(({records,profile}) => {
+    requestJson<{records:AppRecord[];shared:ReferenceRecord[];profile:Profile}>("workspace").then(({records,shared,profile}) => {
       if (!isOperator(profile)) throw new Error("Sign in as staff to view this document.");
       if (!records.some((row)=>row.id===id)) throw new Error("The document could not be found.");
-      if(current)setRows(records);
+      if(current){setRows(records);setShared(shared);}
       if(records.some(row=>row.id===id&&row.kind==="departure")) {
         requestJson<{manifest:{reservation_id:string;position:number;participant:string;signer:string}[]}>("record?id="+id).then(result=>{if(current)setManifest(result.manifest);})
           .catch(error=>{if(current)setError(messageOf(error));});
@@ -36,6 +37,7 @@ export function PrintRecord({id}:{id:string}) {
   ]):[]);
   const showAnswers=[...answers.values()].some(items=>items.length>0);
   const zone = stringValue(record?.data.timezone) || "America/Los_Angeles";
+  const references=[...rows,...shared];
   const customer = rows.find((row)=>row.id===record?.customer_id);
   return <main className="print-frame">
     <header className="print-controls actions"><Link href="/workspace" className="button subtle"><Glyph name="left"/> Workspace</Link>
@@ -49,8 +51,8 @@ export function PrintRecord({id}:{id:string}) {
         {entity?.fields.filter((field)=>field.type!=="lines" && !["starts_at","ends_at"].includes(field.key) &&
           record.data[field.key]!=null && record.data[field.key]!=="" && record.data[field.key]!==false).map((field)=>{
           const raw=record.data[field.key];
-          const value=field.type==="reference" ? rows.find((row)=>row.id===raw)?.title :
-            field.type==="references" && Array.isArray(raw) ? raw.map((id)=>rows.find((row)=>row.id===id)?.title).filter(Boolean) : raw;
+          const value=field.type==="reference" ? references.find((row)=>row.id===raw)?.title :
+            field.type==="references" && Array.isArray(raw) ? raw.map((id)=>references.find((row)=>row.id===id)?.title).filter(Boolean) : raw;
           if(Array.isArray(value)&&!value.length)return null;
           return <div key={field.key} className={field.type==="textarea"?"wide":""}>
             <dt>{field.label}</dt><dd>{displayDetail(field,value,zone)}</dd></div>;
@@ -64,7 +66,7 @@ export function PrintRecord({id}:{id:string}) {
       {related.length ? <><h2>{entity?.document==="Manifest" ? "Guest manifest" : entity?.document==="Roster" ? "Attendance roster" : "Linked work"}</h2>
         <table><thead><tr><th>Item</th><th>Customer or assignee</th><th>Status</th>
           {entity?.document==="Manifest"?<><th>Guests</th><th>Waiver</th>{showAnswers?<th>Trip answers</th>:null}</>:null}</tr></thead>
-          <tbody>{related.map((row)=><tr key={row.id}><td>{row.title}</td><td>{rows.find((item)=>item.id===row.customer_id)?.title ?? "—"}</td>
+          <tbody>{related.map((row)=><tr key={row.id}><td>{row.title}</td><td>{references.find((item)=>item.id===row.customer_id)?.title ?? "—"}</td>
             <td>{row.status==="confirmed"&&row.data.no_show_at?"No-show":row.status}</td>
             {entity?.document==="Manifest"?<><td>{String(row.data.quantity??1)}</td><td>
               {row.data.waiver_text?((Number(row.data.participants_signed_count??0)>=Number(row.data.quantity??1))?

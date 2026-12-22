@@ -43,7 +43,7 @@ export async function canLinkContact(db:AdminClient,profile:Profile,contact:AppR
   if (contact.kind!=="customer") return false;
   if (canView(profile,contact)) return true;
   const scope=locationScope(profile);
-  if (!scope || contact.location_id!==null) return false;
+  if (!scope) return false;
   const rows=must(await db.from("app_records").select("id").eq("customer_id",contact.id).eq("location_id",scope).limit(1));
   return !!rows?.length;
 }
@@ -176,6 +176,7 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
+  if(entity.key==="customer" && previous && (data.email!==previous.data.email || data.phone!==previous.data.phone) && input.data?.contact_verified!==true) data.contact_verified=false;
   if(entity.key==="activity")bookingQuestions(data.booking_questions);
   if(entity.key==="tour_template") {
     const subject=renderTourTemplate(stringValue(data.subject),tourMessageVariables);
@@ -383,7 +384,7 @@ export async function sharedReferences(profile:Profile,records:AppRecord[]):Prom
   const contacts=[...new Set(records.flatMap(row=>row.customer_id?[row.customer_id]:[]))];
   for(let offset=0;offset<contacts.length;offset+=100) {
     shared.push(...must(await db.from("app_records").select(columns).eq("kind","customer")
-      .is("location_id",null).in("id",contacts.slice(offset,offset+100))) ?? []);
+      .or("location_id.is.null,location_id.neq."+locationScope(profile)).in("id",contacts.slice(offset,offset+100))) ?? []);
   }
   return shared;
 }

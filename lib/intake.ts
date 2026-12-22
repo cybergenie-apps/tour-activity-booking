@@ -5,7 +5,7 @@ import { bookingQuestions,validateBookingAnswers } from "./booking-questions";
 import { acceptsTourBooking } from "./booking-window";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
-import { availableAtLocation, labelFor, numberValue, stringValue } from "./model";
+import { availableAtLocation, locationScope, labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
 import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
@@ -99,7 +99,7 @@ function inputValue(value: unknown): FieldValue {
   return null;
 }
 
-export async function submitIntake(input: IntakeInput) {
+export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
   const db = admin();
   const mode = modeFor(input.mode);
   const entity = entityFor(mode.kind);
@@ -111,6 +111,13 @@ export async function submitIntake(input: IntakeInput) {
   const offer = input.offer ? await recordById(db,input.offer) : null;
   if (mode.catalog && (!offer || !publicRow(offer,mode))) {
     throw new AppError("Choose an available option from this list.",409,"OFFER");
+  }
+  if(profile?.role==="customer" && profile.customer_id && availableAtLocation(locationScope(profile),offer?.location_id??null)) {
+    const {data:auth,error}=await db.auth.admin.getUserById(profile.id);
+    if(!error && auth.user?.email_confirmed_at && auth.user.email?.toLowerCase()===input.email) {
+      const contact=await recordById(db,profile.customer_id);
+      if(contact.kind==="customer" && contact.status==="active" && stringValue(contact.data.email).toLowerCase()===input.email) data.customer=contact.id;
+    }
   }
   if (offer && mode.catalogRef) data[mode.catalogRef] = offer.id;
   if (offer) {

@@ -121,7 +121,7 @@ Configure fixed or percentage deposits on an activity and specify when the balan
 
 Guests can book multiple traveler types in one party. The booking link records each participant’s waiver separately, including the participant, signer and terms revision. Required signatures are checked at check-in. The manifest shows waiver completion for each party.
 
-Invite a guest to the matching contact through **Team access** for verified access to their bookings. If moves are enabled, the guest can move a matching-price booking to an available departure. Price changes remain requests for staff review.
+Each public request retains its submitted contact details and text permission. A signed-in guest with a confirmed matching email can use their linked contact. Staff can verify a guest’s current contact details in **Guests** before using uncertain legacy contacts for delivery or inviting a matching account through **Team access**. If moves are enabled, the guest can move a matching-price booking to an available departure. Price changes remain requests for staff review.
 
 Enable a waitlist on eligible activities. The scheduled job offers a canceled or released seat to the earliest eligible party that fits. The booking form distinguishes a full departure with a waitlist from an unavailable departure.
 

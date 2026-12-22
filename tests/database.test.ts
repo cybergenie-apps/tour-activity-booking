@@ -6,6 +6,11 @@ import { createClient } from "@supabase/supabase-js";
 import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
 import { definition } from "../lib/definition";
 import { queueUpcomingTourReminders } from "../lib/tour-reminders";
+import { submitIntake } from "../lib/intake";
+import { queueMessage } from "../lib/messages";
+import { guestContact } from "../lib/guest-contact";
+import { recordById } from "../lib/records";
+import { intakeSchema,parse } from "../lib/validation";
 import type { AppRecord, Charge } from "../lib/model";
 
 loadEnvFile(".env.local");
@@ -42,6 +47,45 @@ assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers
 const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
+
+if(definition.slug==="tour-booking") {
+  const email="contact-"+randomUUID()+"@example.test";
+  const initial=parse(intakeSchema,{requestId:randomUUID(),mode:"enquiry",offer:fixture.ids.activity,
+    name:"First guest",email,phone:"+14155550131",smsConsent:true,data:{question:"First trip question"}});
+  const firstRequest=await submitIntake(initial);
+  const retry=await submitIntake(initial);
+  assert.equal(retry.id,firstRequest.id);
+  assert.equal(retry.portal,firstRequest.portal);
+  const secondRequest=await submitIntake({...initial,requestId:randomUUID(),name:"Second guest",phone:"+14155550132",smsConsent:false});
+  const rows=await Promise.all([recordById(db,firstRequest.id),recordById(db,secondRequest.id)]);
+  const contacts=rows.map(row=>row.customer_id!);
+  try {
+    assert.notEqual(contacts[0],contacts[1],"Separate requests must retain their own contact details.");
+    await queueMessage(rows[0],{channel:"sms",subject:"Demo",body:"First update",link:true});
+    await assert.rejects(()=>queueMessage(rows[1],{channel:"sms",subject:"Demo",body:"Second update",link:true}),/opt-in/);
+    const messages=must(await db.from("app_messages").select("record_id,recipient").in("record_id",rows.map(row=>row.id)))??[];
+    assert.deepEqual(messages,[{record_id:rows[0].id,recipient:initial.phone}]);
+    const legacy={...rows[0],data:{}};
+    assert.equal(await guestContact(db,legacy),null,"Legacy contacts require explicit verification.");
+    const account=must(await db.from("app_profiles").select("*").eq("customer_id",fixture.ids.member).single());
+    const linked=await submitIntake({...initial,requestId:randomUUID(),name:"Returning guest",email:fixture.guestEmail},account);
+    const linkedRow=await recordById(db,linked.id);
+    rows.push(linkedRow);
+    assert.equal(linkedRow.customer_id,fixture.ids.member);
+    const unverified=await submitIntake({...initial,requestId:randomUUID(),email:fixture.guestEmail,smsConsent:false});
+    const unverifiedRow=await recordById(db,unverified.id);
+    rows.push(unverifiedRow);
+    contacts.push(unverifiedRow.customer_id!);
+    assert.notEqual(unverifiedRow.customer_id,fixture.ids.member);
+  } finally {
+    const ids=rows.map(row=>row.id);
+    must(await db.from("app_messages").delete().in("record_id",ids));
+    must(await db.from("app_portal_links").delete().in("record_id",ids));
+    must(await db.from("app_records").delete().in("id",ids));
+    must(await db.from("app_records").delete().in("id",contacts));
+  }
+  console.log("✓ Distinct guest requests and contact consent remain independent");
+}
 
 if (definition.slug === "tour-booking") {
   const activity=randomUUID(), templateA=randomUUID(), templateGlobal=randomUUID();

@@ -47,7 +47,7 @@ test("Twilio STOP blocks SMS and verified START preserves the app consent requir
     expect(result.headers()["content-type"]).toContain("text/xml");
     expect(await result.text()).toContain("<Response/>");
   };
-  const contactConsent = (consent: boolean) => ({ phone, sms_consent: consent });
+  const contactConsent = (consent: boolean) => ({ phone, sms_consent: consent, contact_verified:true });
 
   try {
     must(await db.from("app_records").insert({ id:customerId,kind:"customer",title:"SMS consent test contact",

@@ -43,7 +43,7 @@ export function contact(label = "Customer", plural = "Customers"): Entity {
   return {
     key:"customer", label, plural, description:"Keep contact details and communication preferences together.",
     section:"people", icon:"people", states:["active","archived"],
-    fields:[email,phone,consent,text("company","Company"),note("address","Address"),note("notes","Internal notes")],
+    fields:[email,phone,consent,{...toggle("contact_verified","Contact details verified"),hint:"Confirm the current email and phone directly with the guest before enabling verified contact delivery."},text("company","Company"),note("address","Address"),note("notes","Internal notes")],
   };
 }
 

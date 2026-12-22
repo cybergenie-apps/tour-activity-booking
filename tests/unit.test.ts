@@ -1,3 +1,4 @@
+import { contactDelivery } from "../lib/guest-contact";
 import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../lib/twilio";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -22,6 +23,18 @@ test("assigned locations constrain manager and vendor record access", () => {
   assert.equal(canView({...profile,role:"vendor"},row),true);
   assert.equal(canView({...profile,role:"vendor"},remote),false);
   assert.equal(canView({...profile,role:"vendor"},{...row,assignee_id:null}),false);
+});
+test("guest contact delivery respects the request and current verified details",()=>{
+  const contact:AppRecord={id:"guest",kind:"customer",title:"Guest",status:"active",data:{email:"member@example.test",phone:"+14155550101",sms_consent:true},
+    customer_id:null,location_id:null,assignee_id:null,parent_id:null,starts_at:null,ends_at:null,hold_until:null,amount_cents:0,version:1,created_at:"",updated_at:""};
+  const record={...contact,id:"booking",kind:"reservation",customer_id:contact.id,data:{intake_contact_id:contact.id,
+    intake_contact_version:1,intake_name:"New guest",intake_email:"member@example.test",intake_phone:"+14155550102",intake_sms_consent:false}};
+  assert.equal(contactDelivery(record,contact)?.phone,"+14155550102");
+  assert.equal(contactDelivery(record,contact)?.smsConsent,false);
+  assert.equal(contactDelivery(record,{...contact,version:2}),null);
+  assert.equal(contactDelivery({...record,data:{}},contact),null);
+  assert.equal(contactDelivery(record,{...contact,id:"other"}),null);
+  assert.equal(contactDelivery(record,{...contact,version:2,data:{...contact.data,contact_verified:true}})?.smsConsent,false);
 });
 test("vertical forms and transitions only reference supported business records", () => {
   const kinds = new Set(app.entities.map(({key})=>key));

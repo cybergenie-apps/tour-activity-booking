@@ -53,8 +53,8 @@ const site = await add("site","location",locationName,"active",{timezone:"Americ
   description:"Synthetic location used for local evaluation.",emergency_notes:"Contact the building office for urgent access.",
   after_hours_phone:"+14155550117"});
 const remote = await add("remote","location","North location","active",{timezone:"America/New_York",address:"200 Demo Avenue"});
-const member = await add("member","customer","Avery Morgan","active",{email:guestEmail,phone:"+14155550101",sms_consent:true,company:"Avery Design"});
-const other = await add("other","customer","Rowan Ellis","active",{email:otherEmail,phone:"+14155550103"});
+const member = await add("member","customer","Avery Morgan","active",{email:guestEmail,phone:"+14155550101",sms_consent:true,contact_verified:true,company:"Avery Design"});
+const other = await add("other","customer","Rowan Ellis","active",{email:otherEmail,phone:"+14155550103",contact_verified:true});
 const owner = await login(ownerEmail,"Riley Chen","owner");
 const vendor = await login(vendorEmail,"Sam Rivera","vendor");
 const staff = await login(scopedEmail,"Alex Porter","staff",undefined,site.id);
