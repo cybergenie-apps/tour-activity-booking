@@ -13,17 +13,26 @@ update public.app_messages set status='suppressed',leased_at=null
 where status in ('queued','retry','sending') and coalesce(dedup_key,'') not like 'alert:%';
 
 create function public.app_guest_transfer() returns trigger language plpgsql set search_path=public,pg_catalog as $$
+declare
+  transferred boolean := old.customer_id is distinct from new.customer_id;
+  reconciled boolean := new.data->>'intake_contact_id'=new.customer_id::text and
+    (old.data->>'legacy_guest_review'='true' and new.data->>'legacy_guest_review'='false'
+      or old.data->'intake_contact_id' is distinct from new.data->'intake_contact_id'
+      or old.data->'intake_email' is distinct from new.data->'intake_email'
+      or old.data->'intake_phone' is distinct from new.data->'intake_phone');
 begin
-  if old.customer_id is not distinct from new.customer_id then return new; end if;
-  if old.kind='reservation' and exists(select 1 from public.app_tour_waivers where reservation_id=old.id) then
-    raise exception 'SCHEDULE: Signed participant waivers belong to this booking. Create a new booking to transfer the guests.';
+  if not transferred and not coalesce(reconciled,false) then return new; end if;
+  if transferred then
+    if old.kind='reservation' and exists(select 1 from public.app_tour_waivers where reservation_id=old.id) then
+      raise exception 'SCHEDULE: Signed participant waivers belong to this booking. Create a new booking to transfer the guests.';
+    end if;
+    if exists(select 1 from public.app_payments where record_id=old.id and status in ('open','issue'))
+      or exists(select 1 from public.app_tour_balance_authority where reservation_id=old.id and state='running') then
+      raise exception 'PAYMENT: Resolve the current payment before transferring a guest.';
+    end if;
+    update public.app_tour_balance_authority set state='revoked',provider_customer=null,provider_method=null
+      where reservation_id=old.id and state in ('ready','awaiting_deposit');
   end if;
-  if exists(select 1 from public.app_payments where record_id=old.id and status in ('open','issue'))
-    or exists(select 1 from public.app_tour_balance_authority where reservation_id=old.id and state='running') then
-    raise exception 'PAYMENT: Resolve the current payment before transferring a guest.';
-  end if;
-  update public.app_tour_balance_authority set state='revoked',provider_customer=null,provider_method=null
-    where reservation_id=old.id and state in ('ready','awaiting_deposit');
   update public.app_messages set status='suppressed',leased_at=null
     where record_id=old.id and (status in ('queued','retry') or status='sending' and leased_at<clock_timestamp()-interval '10 minutes')
       and coalesce(dedup_key,'') not like 'alert:%';
@@ -34,6 +43,7 @@ begin
   new.guest_revision:=old.guest_revision+1;
   new.version:=greatest(new.version,old.version+1);
   new.updated_at:=now();
+  if not transferred then return new; end if;
   new.data:=(new.data - array['intake_verified','intake_pay_later']) || jsonb_build_object('customer',new.customer_id);
   -- An operator may reconcile an explicitly verified new contact in the same save.
   -- Otherwise discard the prior guest's request-specific delivery details.

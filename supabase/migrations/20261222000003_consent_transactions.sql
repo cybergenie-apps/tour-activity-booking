@@ -32,6 +32,8 @@ declare
   cap integer;
   pass_cycle integer;
   expected_resources uuid[];
+  source_record public.app_records;
+  inherited_contact jsonb;
 begin
   select * into previous from public.app_records where id = rid for update;
   if p_actor is not null and not exists (
@@ -79,6 +81,24 @@ begin
       and coalesce(contact.data->>'phone','')=coalesce(p_row->'data'->>'intake_phone','')
       and ((p_row->'data'->>'intake_sms_consent') is distinct from 'true' or contact.data->>'sms_consent'='true')) then
       raise exception 'STALE: Confirm the verified guest before clearing identity review.';
+    end if;
+  end if;
+  if previous.id is null and (p_row->>'kind'='change_request' or p_row->'data'->>'converted_enquiry' is not null) then
+    select * into source_record from public.app_records where id=case when p_row->>'kind'='change_request'
+      then (p_row->>'parent_id')::uuid else (p_row->'data'->>'converted_enquiry')::uuid end for share;
+    if p_row->>'kind'='reservation' and (source_record.kind is distinct from 'enquiry'
+      or source_record.status not in ('new','in_review','responded') or source_record.data->>'legacy_guest_review'='true'
+      or source_record.version is distinct from (p_row->'data'->>'converted_enquiry_version')::integer
+      or source_record.customer_id is distinct from (p_row->>'customer_id')::uuid) then
+      raise exception 'STALE: Review the enquiry and guest before converting it.';
+    end if;
+    if source_record.customer_id is distinct from (p_row->>'customer_id')::uuid or source_record.data->>'legacy_guest_review'='true' then
+      p_row:=p_row||jsonb_build_object('data',coalesce(p_row->'data','{}')||jsonb_build_object('legacy_guest_review',true));
+    elsif source_record.data->>'intake_contact_id'=source_record.customer_id::text then
+      select coalesce(jsonb_object_agg(key,value),'{}') into inherited_contact from jsonb_each(source_record.data)
+        where key in ('intake_contact_id','intake_contact_version','intake_name','intake_email','intake_phone','intake_sms_consent',
+          'intake_original_email','intake_original_phone','intake_original_sms_consent','intake_original_contact_verified');
+      p_row:=p_row||jsonb_build_object('data',coalesce(p_row->'data','{}')||inherited_contact);
     end if;
   end if;
   if p_row->>'kind'='reservation' and p_row->>'status'='checked_in'

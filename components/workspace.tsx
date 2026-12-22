@@ -76,7 +76,7 @@ export function Workspace() {
       const field = entity.fields.find(({key}) => key === destination);
       if (field && value !== undefined) next[destination]=fieldToDraft(field,value);
     }
-    begin(action.target,{kind:action.target,title:record.title,status:action.status,data:next});
+    begin(action.target,{kind:action.target,title:record.title,status:action.status,data:next,fromEnquiry:record.kind==="enquiry"&&action.target==="reservation"?record.id:undefined});
   }
   async function saved(record:AppRecord) {
     setUpdate(labelFor(record.status) + " · " + record.title);

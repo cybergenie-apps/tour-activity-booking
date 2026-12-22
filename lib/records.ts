@@ -223,11 +223,25 @@ export async function prepareRecord(
   if (profileLocation && location !== profileLocation && entity.key !== "location") {
     throw new AppError("Choose your assigned location.",403,"ACCESS");
   }
+  if(entity.key==="departure"&&(!previous||previous.data.activity!==data.activity||previous.location_id!==location)) {
+    const activity=references.get(stringValue(data.activity));
+    if(activity&&!availableAtLocation(activity.location_id,location))throw new AppError("Choose an activity for this departure’s location.",409,"ACCESS");
+  }
   if (location && hasLocationField) {
     data.location = location;
     if (zone === defaultZone && occurrence?.data.timezone) data.timezone = occurrence.data.timezone;
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
+  if(draft.fromEnquiry) {
+    if(previous||entity.key!=="reservation"||!profile||!isOperator(profile))throw new AppError("Choose a new booking to convert an enquiry.");
+    const enquiry=await recordById(db,draft.fromEnquiry);
+    assertReader(profile,enquiry);
+    if(enquiry.kind!=="enquiry"||!["new","in_review","responded"].includes(enquiry.status)||
+      enquiry.data.legacy_guest_review===true||enquiry.customer_id!==customer)
+      throw new AppError("Verify the enquiry's guest before converting it to a booking.",409,"CONSENT");
+    data.converted_enquiry=enquiry.id;
+    data.converted_enquiry_version=enquiry.version;
+  }
   if(previous && input.data?.reconcile_guest_contact===true && (previous.data.legacy_guest_review===true||previous.data.intake_contact_id)) {
     const contact=customer?references.get(customer):undefined;
     if(!profile||!isOperator(profile)||contact?.kind!=="customer"||contact.status!=="active"||
@@ -325,12 +339,14 @@ export async function prepareRecord(
       JSON.stringify(previous.data[key]) !== JSON.stringify(data[key]));
     amount = changedTerms ? await tourPrice(db,data,occurrence,references) : previous!.amount_cents;
   }
-  if(entity.key==="reservation" && occurrence && (!previous || occurrence.id!==previous.parent_id)) {
+  if(entity.key==="reservation" && occurrence && (!previous || occurrence.id!==previous.parent_id ||
+    reserves&&["requested","waitlisted"].includes(previous.status))) {
     const activity=await recordById(db,stringValue(occurrence.data.activity));
     const deposit=numberValue(activity.data.deposit_fixed)||Math.round(amount*numberValue(activity.data.deposit_percent)/100);
     data.booking_deposit=previous?.data.booking_deposit??Math.min(deposit,amount);
     data.sales_deadline=start?new Date(Date.parse(start)-numberValue(activity.data.booking_cutoff_minutes)*60000).toISOString():null;
-    data.auto_balance_offer=activity.data.auto_charge_balance===true && numberValue(activity.data.payment_days)>0 && deposit>0 && deposit<amount;
+    const effectiveDeposit=numberValue(data.booking_deposit);
+    data.auto_balance_offer=activity.data.auto_charge_balance===true && numberValue(activity.data.payment_days)>0 && effectiveDeposit>0 && effectiveDeposit<amount;
     data.balance_due_at=start?new Date(Math.max(Date.now(),Date.parse(start)-numberValue(activity.data.payment_days)*86400000)).toISOString():null;
   }
   if(entity.key==="reservation"&&(!previous||amount!==previous.amount_cents))data.booking_deposit=Math.min(amount,numberValue(data.booking_deposit));

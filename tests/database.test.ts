@@ -84,9 +84,11 @@ if(definition.slug==="tour-booking") {
       assert.throws(()=>assertReader(account,legacyRow),/could not be found/);
       assert.equal(await guestContact(db,legacyRow),null);
       const operator=first(must(await db.from("app_profiles").select("*").eq("role","owner").single()));
+      const legacyLink=await createPortalLink(operator,legacyId);
       const reviewed=await writePrepared(db,await prepareRecord(db,{kind:legacyRow.kind,title:legacyRow.title,version:legacyRow.version,
         data:{reconcile_guest_contact:true}},legacyRow,operator),operator);
       assert.doesNotThrow(()=>assertReader(account,reviewed));
+      await assert.rejects(()=>portalRecord(db,legacyLink.url.split("/").pop()!),/expired/);
       assert.equal((await guestContact(db,reviewed))?.email,fixture.guestEmail);
       const transferred=await writePrepared(db,await prepareRecord(db,{kind:reviewed.kind,title:reviewed.title,version:reviewed.version,
         data:{customer:replacement,reconcile_guest_contact:true,reconcile_sms_consent:false}},reviewed,operator),operator);
@@ -341,6 +343,11 @@ if(definition.slug==="tour-booking") {
     const accepted=await submitIntake({...request,waitlist:true});
     assert.equal(accepted.status,"waitlisted");
     records.push(await recordById(db,accepted.id));
+    await portalAction(accepted.portal.split("/").pop()!,"message","Synthetic guest request");
+    const change=first(must(await db.from("app_records").select("*").eq("kind","change_request").eq("parent_id",accepted.id).single())) as AppRecord;
+    assert.equal(change.data.intake_contact_id,records[0].customer_id);
+    assert.equal((await guestContact(db,change))?.smsConsent,false);
+    must(await db.from("app_records").delete().eq("id",change.id));
     await processTourWaitlist();
     assert.equal((await recordById(db,accepted.id)).status,"waitlisted");
     must(await db.from("app_allocations").delete().eq("record_id",occupied));

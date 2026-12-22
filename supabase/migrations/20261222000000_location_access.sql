@@ -49,7 +49,7 @@ begin
   insert into public.app_payments (id,record_id,purpose,amount,currency,status,tender,reference,paid_at,recorded_by)
     values(p_key,item.id,p_purpose,p_amount,'usd','paid',p_tender,p_note,p_received,p_actor);
   paid_total := paid_total + p_amount;
-  if item.kind='reservation' and item.status='pending' and paid_total>=coalesce(nullif((item.data->>'booking_deposit')::integer,0),item.amount_cents) then
+  if item.kind='reservation' and item.status='pending' and paid_total>=least(item.amount_cents,coalesce(nullif((item.data->>'booking_deposit')::integer,0),item.amount_cents)) then
     p_target:='confirmed';
   elsif item.kind='reservation' then
     p_target:=null;
@@ -192,3 +192,50 @@ begin
   return reservation;
 end;
 $$;
+
+-- Scope related report metadata to the same location or an installation-wide activity.
+create or replace function public.app_tour_report_rows(p_location uuid,p_from timestamptz,p_through timestamptz,p_cash boolean)
+returns table(event_key text,record_id uuid,title text,state text,occurred_at timestamptz,basis text,activity_id uuid,
+  trip text,destination text,coupon text,bookings integer,seats integer,capacity integer,booked integer,receipts integer,refunds integer)
+language sql stable set search_path=public,pg_catalog as $$
+  with refund_amounts as (
+    select refund.id,refund.payment_id,refund.refunded_at,refund.cumulative_amount
+      -lag(refund.cumulative_amount,1,0) over(partition by refund.payment_id order by refund.cumulative_amount) as amount
+    from public.app_tour_refunds refund where p_cash and refund.payment_id in (
+      select dated.payment_id from public.app_tour_refunds dated where dated.refunded_at>=p_from and dated.refunded_at<p_through
+    )
+  ), facts as (
+    select 'capacity:'||departure.id as key,departure.id as record_id,departure.starts_at as stamp,'Departure' as basis,
+      0 as bookings,0 as seats,coalesce((departure.data->>'capacity')::integer,0) as capacity,0 as booked,0 as receipts,0 as refunds
+    from public.app_records departure where departure.kind='departure' and departure.status in ('open','closed','completed')
+      and departure.starts_at>=p_from and departure.starts_at<p_through
+      and (p_location is null or departure.location_id=p_location)
+    union all
+    select 'booking:'||booking.id,booking.id,booking.starts_at,'Departure',
+      1,coalesce((booking.data->>'quantity')::integer,0),0,booking.amount_cents,0,0
+    from public.app_records booking where booking.kind='reservation' and booking.status in ('confirmed','checked_in','completed')
+      and booking.starts_at>=p_from and booking.starts_at<p_through
+      and (p_location is null or booking.location_id=p_location)
+    union all
+    select 'payment:'||payment.id,payment.record_id,payment.paid_at,'Payment',0,0,0,0,payment.amount,0
+    from public.app_payments payment where p_cash and payment.status in ('paid','refunded')
+      and payment.paid_at>=p_from and payment.paid_at<p_through
+    union all
+    select 'refund:'||refund.id,payment.record_id,refund.refunded_at,'Refund',0,0,0,0,0,refund.amount
+    from refund_amounts refund join public.app_payments payment on payment.id=refund.payment_id
+    where refund.refunded_at>=p_from and refund.refunded_at<p_through
+  )
+  select facts.key,booking.id,booking.title,booking.status,facts.stamp,facts.basis,activity.id,
+    coalesce(activity.title,'Unassigned trip'),coalesce(nullif(activity.data->>'destination',''),'Unassigned destination'),
+    coalesce(booking.data->>'coupon',''),facts.bookings,facts.seats,facts.capacity,facts.booked,facts.receipts,facts.refunds
+  from facts
+  join public.app_records booking on booking.id=facts.record_id and booking.kind in ('departure','reservation')
+  left join public.app_records departure on departure.id=case when booking.kind='departure' then booking.id else booking.parent_id end
+    and (p_location is null or departure.location_id=p_location)
+  left join public.app_records activity on activity.id=(departure.data->>'activity')::uuid and activity.kind='activity'
+    and (p_location is null or activity.location_id is null or activity.location_id=p_location)
+  where p_location is null or booking.location_id=p_location
+  order by facts.stamp,facts.key
+$$;
+revoke all on function public.app_tour_report_rows(uuid,timestamptz,timestamptz,boolean) from public,anon,authenticated;
+grant execute on function public.app_tour_report_rows(uuid,timestamptz,timestamptz,boolean) to service_role;

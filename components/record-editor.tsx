@@ -83,7 +83,7 @@ export function RecordEditor({entity,record,initial,records,shared,people,profil
     const allowed = operator ? data : Object.fromEntries(Object.entries(data)
       .filter(([key])=>["starts_at","ends_at","resolution"].includes(key)));
     const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:record?.version,
-      data:allowed}));
+      data:allowed,fromEnquiry:initial?.fromEnquiry}));
     if (!item) return;
     setStatus(item.status);setTitle(item.title);setData(beginning(entity,item));setNotice("Saved.");
     await onSave(item);
@@ -213,7 +213,7 @@ export function RecordEditor({entity,record,initial,records,shared,people,profil
         {record?.kind==="location" && operator ? <EmbedSettings location={record}/> : null}
         {record && entity.document && operator ? <Link className="button subtle" href={"/workspace/print?id="+id} target="_blank">
           <Glyph name="document" size={16}/> Open {entity.document.toLowerCase()}</Link>:null}
-        {record && operator && entity.conversion?.some((item)=>item.when.includes(record.status)) ?
+        {record && operator && record.data.legacy_guest_review!==true && entity.conversion?.some((item)=>item.when.includes(record.status)) ?
           <div className="actions panel-gap">{entity.conversion.filter((item)=>item.when.includes(record.status))
             .map((item)=><button className="button subtle" type="button" key={item.label} onClick={()=>onConvert(record,item)}>
               {item.label}<Glyph name="right" size={16}/></button>)}</div>:null}

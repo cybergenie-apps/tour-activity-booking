@@ -4,6 +4,10 @@ update public.app_records r set data=r.data||jsonb_build_object('legacy_guest_re
 where exists(select 1 from public.app_intake i where i.record_id=r.id)
   and not (r.data ? 'intake_contact_id');
 
+update public.app_records child set data=child.data||jsonb_build_object('legacy_guest_review',true)
+from public.app_records parent where child.kind='change_request' and child.parent_id=parent.id
+  and parent.kind='reservation' and parent.data->>'legacy_guest_review'='true';
+
 -- Public requests retain their own delivery details. Only an explicit trusted link reuses a guest.
 create or replace function public.app_create_intake(p_key uuid,p_bucket text,p_contact jsonb,p_row jsonb,
   p_resources uuid[],p_quantity integer,p_credit uuid,p_token_hash text,p_token_expires timestamptz)

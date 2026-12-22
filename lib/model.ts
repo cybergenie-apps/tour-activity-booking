@@ -37,6 +37,7 @@ export const sharedConfigKinds = ["activity","resource","waiver","ticket_tier","
 
 export type RecordDraft = {
   id?: string;
+  fromEnquiry?:string;
   kind: string;
   title: string;
   status?: string;
