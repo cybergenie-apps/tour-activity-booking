@@ -1,7 +1,7 @@
 import {guestContact} from "./guest-contact";
 import Stripe from "stripe";
 import { admin,integrationsMode,must } from "./database";
-import { portalRecord } from "./intake";
+import { guestBinding,portalRecord } from "./intake";
 import { numberValue,stringValue,type AppRecord } from "./model";
 import { queueMessage } from "./messages";
 import { recordById } from "./records";
@@ -22,9 +22,8 @@ export async function autoBalanceView(row:AppRecord) {
 export async function cancelAutoBalance(token:string) {
   const db=admin();
   const row=await portalRecord(db,token);
-  const changed=must(await db.from("app_tour_balance_authority").update({state:"revoked",provider_customer:null,provider_method:null})
-    .eq("reservation_id",row.id).in("state",["awaiting_deposit","ready"]).select("state"));
-  if(!changed?.length)throw new AppError("This automatic charge is unavailable or already processing.",409);
+  const changed=must(await db.rpc("app_revoke_guest_balance",{p_record:row.id,p_revision:guestBinding(row).guest_revision}));
+  if(!changed)throw new AppError("This automatic charge is unavailable or already processing.",409);
   return {status:"revoked"};
 }
 

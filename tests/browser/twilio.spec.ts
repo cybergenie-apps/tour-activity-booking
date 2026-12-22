@@ -91,11 +91,14 @@ test("Twilio STOP blocks SMS and verified START preserves the app consent requir
 
 test("signed Twilio callbacks settle delivery once and attach replies to the record", async ({ page }) => {
   const db = demoDatabase();
-  const recordId = fixture.ids.primary ?? fixture.ids.otherRecord ?? fixture.ids.offer;
+  const recordId = randomUUID(),customerId=randomUUID();
   const recipient = "+14155550113";
+  must(await db.from("app_records").insert({id:customerId,kind:"customer",title:"Synthetic reply guest",status:"active",data:{phone:recipient,contact_verified:true,sms_consent:true}}));
+  must(await db.from("app_records").insert({id:recordId,kind:"enquiry",title:"Synthetic reply record",status:"new",customer_id:customerId}));
+  try {
   const line = process.env.TWILIO_PHONE_NUMBER!;
   const job = first(must(await db.from("app_messages").insert({
-    record_id: recordId, channel: "sms", recipient, subject: "Synthetic outbound SMS",
+    record_id: recordId, customer_id:customerId,guest_revision:1,channel: "sms", recipient, subject: "Synthetic outbound SMS",
     body: "Test only.", status: "unconfirmed",
   }).select("id").single()));
   const deliverySid = newSid("SM");
@@ -116,6 +119,15 @@ test("signed Twilio callbacks settle delivery once and attach replies to the rec
   const received = must(await db.from("app_messages").select("record_id,status,body")
     .eq("dedup_key", "twilio:" + inbound.MessageSid).single());
   expect(received).toEqual({ record_id: recordId, status: "received", body: inbound.Body });
+  must(await db.from("app_records").update({customer_id:null}).eq("id",recordId));
+  const later={...inbound,MessageSid:newSid("SM")};
+  expect((await postTwilio(page,"/api/webhooks/twilio/sms",later)).ok()).toBeTruthy();
+  expect(must(await db.from("app_messages").select("id").eq("dedup_key","twilio:"+later.MessageSid))).toEqual([]);
+  } finally {
+    must(await db.from("app_messages").delete().eq("record_id",recordId));
+    must(await db.from("app_records").delete().eq("id",recordId));
+    must(await db.from("app_records").delete().eq("id",customerId));
+  }
 });
 
 test("Twilio voice validates the request and forwards to the configured number", async ({ page }) => {

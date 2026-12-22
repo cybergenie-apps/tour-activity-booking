@@ -6,8 +6,8 @@ import { createClient } from "@supabase/supabase-js";
 import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
 import { definition } from "../lib/definition";
 import { queueUpcomingTourReminders } from "../lib/tour-reminders";
-import { submitIntake } from "../lib/intake";
-import { queueMessage } from "../lib/messages";
+import { createPortalLink, newToken, tokenHash, portalAction, portalRecord, submitIntake } from "../lib/intake";
+import { processMessages, queueMessage } from "../lib/messages";
 import { guestContact } from "../lib/guest-contact";
 import { recordById } from "../lib/records";
 import { intakeSchema,parse } from "../lib/validation";
@@ -85,6 +85,40 @@ if(definition.slug==="tour-booking") {
     must(await db.from("app_records").delete().in("id",contacts));
   }
   console.log("✓ Distinct guest requests and contact consent remain independent");
+}
+
+if(definition.slug==="tour-booking") {
+  const request=await submitIntake(parse(intakeSchema,{requestId:randomUUID(),mode:"enquiry",offer:fixture.ids.activity,
+    name:"Synthetic guest",email:"transfer-"+randomUUID()+"@example.test",data:{question:"Trip question"}}));
+  const initial=await recordById(db,request.id);
+  const oldToken=request.portal.split("/").pop()!;
+  const operator=must(await db.from("app_profiles").select("*").eq("role","owner").single());
+  try {
+    assert.equal((await portalRecord(db,oldToken)).id,initial.id);
+    const legacy=newToken();
+    must(await db.from("app_portal_links").insert({token_hash:tokenHash(legacy),record_id:initial.id,expires_at:new Date(Date.now()+86400000).toISOString()}));
+    await assert.rejects(()=>portalRecord(db,legacy),/expired/);
+    await queueMessage(initial,{channel:"email",subject:"Synthetic update",body:"Example",link:true});
+    must(await db.from("app_records").update({customer_id:fixture.ids.member}).eq("id",initial.id));
+    await assert.rejects(()=>portalRecord(db,oldToken),/expired/);
+    await assert.rejects(()=>portalAction(oldToken,"message","Synthetic old message"),/expired/);
+    await processMessages();
+    const jobs=must(await db.from("app_messages").select("status").eq("record_id",initial.id))??[];
+    assert.deepEqual(jobs,[{status:"suppressed"}]);
+    const share=await createPortalLink(operator,initial.id);
+    const revoked=await db.rpc("app_save_guest_message",{p_record:initial.id,p_revision:1,p_text:"Stale authority"});
+    assert.ok(revoked.error);
+    assert.equal((await portalRecord(db,share.url.split("/").pop()!)).customer_id,fixture.ids.member);
+    must(await db.from("app_records").update({customer_id:initial.customer_id}).eq("id",initial.id));
+    await assert.rejects(()=>portalRecord(db,oldToken),/expired/);
+    await assert.rejects(()=>portalRecord(db,share.url.split("/").pop()!),/expired/);
+  } finally {
+    must(await db.from("app_messages").delete().eq("record_id",initial.id));
+    must(await db.from("app_portal_links").delete().eq("record_id",initial.id));
+    must(await db.from("app_records").delete().eq("id",initial.id));
+    must(await db.from("app_records").delete().eq("id",initial.customer_id));
+  }
+  console.log("✓ Reassignment invalidates earlier guest links and queued delivery");
 }
 
 if (definition.slug === "tour-booking") {

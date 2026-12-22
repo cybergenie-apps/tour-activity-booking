@@ -28,6 +28,7 @@ export type AppRecord = {
   hold_until: string | null;
   amount_cents: number;
   version: number;
+  guest_revision?:number;
   created_at: string;
   updated_at: string;
 };
@@ -65,6 +66,8 @@ export type MessageRow = {
   last_error: string | null;
   provider_id: string | null;
   attempts: number;
+  customer_id?:string|null;
+  guest_revision?:number|null;
   dedup_key?:string|null;
   template_revision?:string|null;
   expected_start?: string | null;

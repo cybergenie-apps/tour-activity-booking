@@ -1,7 +1,7 @@
 import {guestContact} from "./guest-contact";
 import { z } from "zod";
 import { admin,must } from "./database";
-import { newToken,publicCatalog,tokenHash } from "./intake";
+import { guestBinding,newToken,publicCatalog,tokenHash } from "./intake";
 import { queueMessage } from "./messages";
 import { numberValue,stringValue,type AppRecord,type Profile } from "./model";
 import { assertReader,prepareRecord,recordById,writePrepared } from "./records";
@@ -17,7 +17,7 @@ async function guestBooking(profile:Profile,id:string) {
 export async function guestBookingLink(profile:Profile,id:string) {
   const row=await guestBooking(profile,id);
   const token=newToken();
-  must(await admin().from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,
+  must(await admin().from("app_portal_links").insert({token_hash:tokenHash(token),...guestBinding(row),
     expires_at:new Date(Date.now()+20*60000).toISOString()}));
   return {url:"/portal/"+token};
 }

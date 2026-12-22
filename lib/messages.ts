@@ -1,6 +1,6 @@
 import { admin, appOrigin, integrationsMode, must } from "./database";
 import { guestContact } from "./guest-contact";
-import { newToken, tokenHash } from "./intake";
+import { guestBinding, newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
@@ -28,8 +28,10 @@ export async function queueMessage(
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
-  if(input.dedup) {
-    const existing=must(await db.from("app_messages").select("id").eq("dedup_key",input.dedup).maybeSingle());
+  const binding=guestBinding(row);
+  const dedup=input.dedup && binding.guest_revision>1?input.dedup+":"+binding.guest_revision:input.dedup;
+  if(dedup) {
+    const existing=must(await db.from("app_messages").select("id").eq("dedup_key",dedup).maybeSingle());
     if(existing)return {status:"already_queued"};
   }
   const token = input.link ? newToken() : null;
@@ -44,13 +46,13 @@ export async function queueMessage(
   if (token) {
     must(await db.from("app_portal_links").insert({
       token_hash: tokenHash(token),
-      record_id: row.id,
+      ...binding,
       expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
     }));
   }
-  const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
-    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,expected_start:input.expectedStart ?? null,message_type:input.messageType??null,template_revision:input.templateRevision??null};
-  if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
+  const fields = {...binding,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
+    due_at:input.due ?? new Date().toISOString(),dedup_key:dedup ?? null,expected_start:input.expectedStart ?? null,message_type:input.messageType??null,template_revision:input.templateRevision??null};
+  if (dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};
 }
@@ -98,6 +100,8 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
   if(!job.dedup_key?.startsWith("alert:")) {
     const record=await recordById(db,job.record_id);
+    const binding=guestBinding(record);
+    if(job.guest_revision!==binding.guest_revision||job.customer_id!==binding.customer_id)return {status:"suppressed",id:null};
     const contact=await guestContact(db,record);
     if(!contact || (job.channel==="email"?contact.email!==job.recipient:contact.phone!==job.recipient||!contact.smsConsent)) {
       return {status:"suppressed",id:null};
@@ -211,12 +215,14 @@ export async function handleTwilioSms(request: Request) {
     }));
   }
   if (body.trim()) {
-    const match = must(await db.from("app_messages").select("record_id")
+    const match = must(await db.from("app_messages").select("record_id,customer_id,guest_revision")
       .eq("channel", "sms").eq("recipient", phone).in("status", ["sent", "delivered"])
       .order("created_at", { ascending: false }).limit(1).maybeSingle());
-    if (match) {
+    const linked=match && await recordById(db,match.record_id);
+    if (linked && match.guest_revision===guestBinding(linked).guest_revision && match.customer_id===linked.customer_id &&
+      (await guestContact(db,linked))?.phone===phone) {
       must(await db.from("app_messages").upsert({
-        record_id: match.record_id,
+        ...guestBinding(linked),
         channel: "sms",
         recipient: phone,
         subject: optedOut ? "SMS opt-out" : optedBackIn ? "SMS re-opt-in" : "Text reply",

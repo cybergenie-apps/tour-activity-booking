@@ -7,7 +7,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { availableAtLocation, locationScope, labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
@@ -74,23 +74,30 @@ export async function publicCatalog(location?: string | null) {
   return {catalog,options};
 }
 
+export function guestBinding(row:AppRecord) {
+  return {record_id:row.id,customer_id:row.customer_id,guest_revision:row.guest_revision??1};
+}
+
 export async function portalRecord(db: AdminClient, token: string) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new AppError("This link is missing or expired.",404,"NOT_FOUND");
-  const link = must(await db.from("app_portal_links").select("record_id").eq("token_hash",tokenHash(token))
-    .gt("expires_at",new Date().toISOString()).maybeSingle()) as {record_id:string}|null;
+  const link = must(await db.from("app_portal_links").select("record_id,customer_id,guest_revision").eq("token_hash",tokenHash(token))
+    .gt("expires_at",new Date().toISOString()).maybeSingle()) as {record_id:string;customer_id:string|null;guest_revision:number|null}|null;
   if (!link) throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
-  return recordById(db,link.record_id);
+  const row=await recordById(db,link.record_id);
+  if(link.guest_revision!==guestBinding(row).guest_revision || link.customer_id!==row.customer_id)
+    throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
+  return row;
 }
 
 export async function createPortalLink(profile: Profile, id: string) {
   const db = admin();
   const row = await recordById(db,id);
+  assertOperator(profile);
   assertReader(profile,row);
-  if (profile.role === "vendor") throw new AppError("A manager can share a customer link.",403,"ACCESS");
   if (entityFor(row.kind).section !== "operations") throw new AppError("Choose a workflow record to share.");
   const token = newToken();
   const expires = new Date(Date.now() + 30*86400000).toISOString();
-  must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,expires_at:expires}));
+  must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),...guestBinding(row),expires_at:expires}));
   return {url:"/portal/" + token,expires};
 }
 
@@ -194,6 +201,7 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
   const phone = input.phone ? e164(input.phone) : "";
   if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
+  let replayed=false;
   const run = async (nextStatus: string) => {
     let prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
     if(mode.kind==="reservation" && !prepared.row.amount_cents && nextStatus==="pending")
@@ -203,11 +211,13 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
       prepared.row.data.booking_question_schema=questions.schema;
       prepared.row.data.booking_answers=questions.answers;
     }
-    return first(must(await db.rpc("app_create_intake",{
+    const saved=first(must(await db.rpc("app_create_intake",{
       p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
       p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
     })) as AppRecord | AppRecord[]);
+    replayed=saved.id!==prepared.row.id;
+    return saved;
   };
   let row: AppRecord;
   try {
@@ -217,7 +227,8 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
       row = await run("waitlisted");
     } else throw error;
   }
-  return {portal:"/portal/"+token,status:row.status,id:row.id};
+  if(replayed) await portalRecord(db,token);
+  return {portal:"/portal/"+token,status:row.status,id:row.id,replayed};
 }
 
 export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {
@@ -264,13 +275,9 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"me
   const entity = entityFor(row.kind);
   const view = await portalView(db,row);
   if (command === "message" && view.canMessage && text.trim()) {
-    if (row.kind === "reservation") {
-      const prepared = await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
-        data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}});
-      await writePrepared(db,prepared,undefined,{origin:"guest"});
-    } else {
-      must(await db.from("app_events").insert({record_id:row.id,type:"guest_message",detail:{message:text}}));
-    }
+    const prepared=row.kind==="reservation" ? await prepareRecord(db,{kind:"change_request",title:"Guest change · "+row.title.slice(0,150),
+      data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}}) : null;
+    must(await db.rpc("app_save_guest_message",{p_record:row.id,p_revision:guestBinding(row).guest_revision,p_text:text,p_row:prepared?.row??null}));
     return {message:"Your message was shared."};
   }
   if (command === "accept" && view.canAccept && text.trim()) {

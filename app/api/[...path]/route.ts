@@ -145,9 +145,13 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "intake") {
     const data = parse(intakeSchema,input);
     const saved = await submitIntake(data,await optionalActor());
-    const row = await recordById(admin(),saved.id);
-    const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
-    if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
+    if(!saved.replayed) {
+      const row=await recordById(admin(),saved.id);
+      if((row.guest_revision??1)===1) {
+        const notices=await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
+        if(notices.some(result=>result.status==="rejected"))console.warn("Could not queue a public intake notification");
+      }
+    }
     return appResponse(saved,201);
   }
   if (action === "portal") {
