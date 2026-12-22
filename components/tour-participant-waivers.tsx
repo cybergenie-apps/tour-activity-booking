@@ -2,10 +2,10 @@
 
 import { useState,type FormEvent } from "react";
 import type { PortalView } from "@/lib/model";
-import { Failure,messageOf,requestJson } from "./ui";
+import { ApiError,Failure,messageOf,requestJson } from "./ui";
 
-export function TourParticipantWaivers({token,slots,refresh}:{
-  token:string;slots:NonNullable<PortalView["participants"]>;refresh:()=>Promise<void>;
+export function TourParticipantWaivers({token,slots,revision,refresh}:{
+  token:string;slots:NonNullable<PortalView["participants"]>;revision:string;refresh:(review?:boolean)=>Promise<void>;
 }) {
   const [position,setPosition]=useState<number|null>(null);
   const [error,setError]=useState("");
@@ -15,9 +15,15 @@ export function TourParticipantWaivers({token,slots,refresh}:{
     event.preventDefault();setError("");setBusy(true);setNotice("");
     const form=new FormData(event.currentTarget);
     try {
-      await requestJson("tour/waiver",{token,position,participant:form.get("participant"),signer:form.get("signer"),agree:form.get("agree")==="on"});
+      await requestJson("tour/waiver",{token,position,revision,participant:form.get("participant"),signer:form.get("signer"),agree:form.get("agree")==="on"});
       await refresh();setPosition(null);setNotice("Waiver signed.");
-    }catch(error){setError(messageOf(error));}finally{setBusy(false);}
+    }catch(error){
+      setError(messageOf(error));
+      if(error instanceof ApiError&&error.code==="STALE") {
+        setPosition(null);
+        await refresh(true).catch(()=>{});
+      }
+    }finally{setBusy(false);}
   }
   return <section className="panel feed-panel panel-gap">
     <h2>Participant waivers</h2>

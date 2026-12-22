@@ -219,7 +219,8 @@ export type PortalView = {
   canCancel: boolean;
   canMessage: boolean;
   canWaive: boolean;
-  autoBalance?:{state:string|null;offer:boolean;amount:number;due:string};
+  waiverRevision?:string;
+  autoBalance?:{state:string|null;offer:boolean;amount:number;due:string;version:number};
   participants?:{position:number;participant:string|null;signer:string|null;signedAt:string|null}[];
   signature?: string;
   payments: { purpose: PaymentPurpose; label: string; amount: number }[];

@@ -313,6 +313,7 @@ export async function prepareRecord(
     data.auto_balance_offer=activity.data.auto_charge_balance===true && numberValue(activity.data.payment_days)>0 && deposit>0 && deposit<amount;
     data.balance_due_at=start?new Date(Math.max(Date.now(),Date.parse(start)-numberValue(activity.data.payment_days)*86400000)).toISOString():null;
   }
+  if(entity.key==="reservation")data.booking_deposit=Math.min(amount,numberValue(data.booking_deposit));
   if (entity.key === "enrollment" && occurrence && !data.pass && numberValue(data.amount) === 0) amount = occurrence.amount_cents;
   if (numberValue(data.deposit) > amount) throw new AppError("The deposit cannot exceed the total.");
 

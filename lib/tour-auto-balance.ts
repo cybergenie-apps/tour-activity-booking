@@ -14,10 +14,11 @@ export function tourAutoEnabled() {
 export async function autoBalanceView(row:AppRecord) {
   if(row.kind!=="reservation")return undefined;
   const authority=must(await admin().from("app_tour_balance_authority").select("state").eq("reservation_id",row.id).maybeSingle());
-  const offer=tourAutoEnabled() && row.status==="pending" && row.data.auto_balance_offer===true;
+  const amount=Math.max(0,row.amount_cents-numberValue(row.data.booking_deposit));
+  const due=stringValue(row.data.balance_due_at);
+  const offer=tourAutoEnabled() && row.status==="pending" && row.data.auto_balance_offer===true && numberValue(row.data.booking_deposit)>0 && amount>0 && !!due;
   if(!authority&&!offer)return undefined;
-  return {state:authority?.state??null,offer,amount:Math.max(0,row.amount_cents-numberValue(row.data.booking_deposit)),
-    due:stringValue(row.data.balance_due_at)};
+  return {state:authority?.state??null,offer,amount,due,version:row.version};
 }
 export async function cancelAutoBalance(token:string) {
   const db=admin();

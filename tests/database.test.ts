@@ -188,6 +188,62 @@ if (definition.slug === "tour-booking") {
   console.log("✓ Twilio consent ordering, duplicate events, and access checks");
 }
 
+if(definition.slug==="tour-booking") {
+  const owner=first(must(await db.from("app_profiles").select("id").eq("role","owner").single())).id;
+  const departure=randomUUID(),resource=randomUUID(),alternative=randomUUID(),activity=randomUUID(),booking=randomUUID(),race=randomUUID(),receipt=randomUUID();
+  const due=new Date(Date.now()-60000).toISOString();
+  const hold=new Date(Date.now()+1800000).toISOString();
+  const record={id:booking,kind:"reservation",title:"Consent test",status:"pending",version:0,customer_id:fixture.ids.member,
+    parent_id:departure,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,hold_until:hold,amount_cents:10000,
+    data:{quantity:1,booking_deposit:3000,auto_balance_offer:true,balance_due_at:due}};
+  const write=(row:Record<string,unknown>,resources:string[]=[departure,resource])=>db.rpc("app_save_record",
+    {p_actor:null,p_row:row,p_resources:resources,p_quantity:1});
+  try {
+    must(await db.from("app_records").insert([
+      {id:activity,kind:"activity",title:"Consent trip",status:"active",data:{auto_charge_balance:true}},
+      {id:resource,kind:"resource",title:"Shared resource",status:"active",data:{capacity:10}},
+      {id:alternative,kind:"resource",title:"Updated resource",status:"active",data:{capacity:10}},
+      {id:departure,kind:"departure",title:"Consent departure",status:"open",starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,
+        data:{activity,capacity:10,resources:[resource]}}
+    ]));
+    must(await write(record));
+    const partial=first(must(await db.rpc("app_record_offline_payment",{p_actor:owner,p_record:booking,p_key:receipt,p_amount:1000,
+      p_tender:"cash",p_note:"Partial deposit",p_received:new Date().toISOString(),p_purpose:"deposit",p_target:"confirmed"})) as AppRecord|AppRecord[]);
+    const checkout={p_record:booking,p_version:partial.version,p_purpose:"deposit",p_amount:2000,p_period:null,
+      p_target:"confirmed",p_save_method:true,p_consent_limit:7000,p_consent_due:due};
+    assert.match((await db.rpc("app_begin_payment",{...checkout,p_consent_limit:8000})).error?.message??"",/STALE:/);
+    const charge=first(must(await db.rpc("app_begin_payment",checkout)) as Charge|Charge[]);
+    assert.match((await write({...partial,amount_cents:9000})).error?.message??"",/PAYMENT:/);
+    const source=await recordById(db,departure);
+    assert.match((await write({...source,data:{...source.data,resources:[alternative]}},[])).error?.message??"",/SCHEDULE:/);
+    const settle={p_event_id:"consent_"+charge.id,p_payment:charge.id,p_category:"paid",p_amount:2000,p_currency:"usd",
+      p_checkout:"synthetic_checkout",p_intent:"synthetic_intent",p_subscription:null};
+    assert.equal(must(await db.rpc("app_apply_payment",settle)),"paid");
+    must(await db.from("app_tour_balance_authority").update({state:"ready",provider_customer:"test_customer",provider_method:"test_method"}).eq("reservation_id",booking));
+    must(await db.rpc("app_reverse_offline_payment",{p_actor:owner,p_record:booking,p_payment:receipt,p_reason:"Synthetic reversal"}));
+    const claimed=must(await db.rpc("app_claim_tour_auto_balances",{p_limit:5}))??[];
+    assert.ok(!claimed.some((item:{reservation_id:string})=>item.reservation_id===booking));
+    assert.deepEqual(must(await db.from("app_tour_balance_authority").select("state,limit_cents").eq("reservation_id",booking).single()),{state:"fallback",limit_cents:7000});
+    const raceRow={...record,id:race,data:{quantity:1,booking_deposit:0}};
+    const initial=first(must(await write(raceRow)) as AppRecord|AppRecord[]);
+    const request={p_record:race,p_version:initial.version,p_purpose:"booking",p_amount:10000,p_period:null,p_target:"confirmed"};
+    const results=await Promise.all([db.rpc("app_begin_payment",request),write({...initial,amount_cents:8000})]);
+    assert.equal(results.filter(item=>!item.error).length,1,"A checkout and conflicting price edit cannot both succeed.");
+    const current=await recordById(db,race);
+    const payment=results[0].error?first(must(await db.rpc("app_begin_payment",{...request,p_version:current.version,p_amount:current.amount_cents})) as Charge|Charge[]):
+      first(results[0].data as Charge|Charge[]);
+    assert.equal(payment.amount,current.amount_cents);
+    must(await db.from("app_records").update({amount_cents:payment.amount-100}).eq("id",race));
+    assert.equal(must(await db.rpc("app_apply_payment",{...settle,p_event_id:"race_"+payment.id,p_payment:payment.id,p_amount:payment.amount})),"needs_review");
+    must(await db.from("app_provider_events").delete().in("id",[settle.p_event_id,"race_"+payment.id]));
+  } finally {
+    must(await db.from("app_tour_balance_authority").delete().in("reservation_id",[booking,race]));
+    must(await db.from("app_payments").delete().in("record_id",[booking,race]));
+    must(await db.from("app_records").delete().in("id",[booking,race]));
+    must(await db.from("app_records").delete().in("id",[departure,resource,alternative,activity]));
+  }
+  console.log("✓ Locked price, resource and exact automatic balance consent safeguards");
+}
 const resource = first(must(await db.from("app_records").insert({kind:"resource",title:"Synthetic race room",
   status:"active",data:{capacity:1}}).select("*").single()) as AppRecord|null);
 const idA = randomUUID();

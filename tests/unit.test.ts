@@ -88,6 +88,11 @@ test("deposit and balance rules use posted payments and exclude expired holds", 
   assert.deepEqual(allowedPayments(entity,row).map(({amount})=>amount),[1200]);
   assert.equal(allowedPayments(entity,{...row,hold_until:"2000-01-01T00:00:00Z"}).length,0);
 });
+test("a retained booking deposit never exceeds the current unpaid total",()=>{
+  const row={status:"pending",hold_until:null,amount_cents:5000,data:{booking_deposit:8000,paid_cents:1000}};
+  const entity=app.entities.find(item=>item.key==="reservation")!;
+  assert.deepEqual(allowedPayments(entity,row).map(item=>[item.purpose,item.amount]),[["deposit",4000]]);
+});
 test("phone numbers normalize country codes for transactional consent", () => {
   assert.equal(e164("(415) 555-0101"),"+14155550101");
   assert.equal(e164("+44 20 7946 0018"),"+442079460018");

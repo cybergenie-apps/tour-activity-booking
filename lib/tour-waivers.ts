@@ -17,10 +17,17 @@ export async function tourWaivers(db:AdminClient,booking:AppRecord) {
   });
 }
 
+export function tourWaiverRevision(booking:AppRecord) {
+  if(booking.kind!=="reservation"||!booking.data.waiver_text)return undefined;
+  const revision=stringValue(booking.data.waiver_template)||"booking terms";
+  return createHash("sha256").update(revision+"\n"+stringValue(booking.data.waiver_text)).digest("hex");
+}
+
 export async function signTourWaiver(input:unknown) {
   const form=parse(z.object({
     token:z.string().min(32).max(128),position:z.number().int().min(1).max(50),
     participant:z.string().trim().min(2).max(120),signer:z.string().trim().min(2).max(120),agree:z.literal(true),
+    revision:z.string().regex(/^[a-f0-9]{64}$/),
   }),input);
   const db=admin();
   const booking=await portalRecord(db,form.token);
@@ -28,8 +35,8 @@ export async function signTourWaiver(input:unknown) {
     throw new AppError("This booking no longer accepts signatures.",409);
   }
   const current=stringValue(booking.data.waiver_template)||"booking terms";
-  const text=stringValue(booking.data.waiver_text);
-  const digest=createHash("sha256").update(current+"\n"+text).digest("hex");
+  const digest=tourWaiverRevision(booking);
+  if(form.revision!==digest)throw new AppError("The waiver changed. Review its current terms before signing.",409,"STALE");
   const result=must(await db.rpc("app_sign_tour_waiver",{
     p_booking:booking.id,p_version:booking.version,p_slot:form.position,p_participant:form.participant,p_signer:form.signer,
     p_revision:current,p_digest:digest,

@@ -8,7 +8,7 @@ export function allowedPayments(entity: Pick<Entity,"payments">, record: Pick<Ap
   return (entity.payments ?? []).filter((rule) => rule.states.includes(record.status) &&
     !(rule.purpose==="booking" && numberValue(record.data.booking_deposit)>0)).map((rule) => {
     const deposit = numberValue(record.data.booking_deposit ?? record.data.deposit);
-    const amount = rule.amount === "deposit" ? Math.max(0,deposit - collected)
+    const amount = rule.amount === "deposit" ? Math.max(0,Math.min(record.amount_cents,deposit) - collected)
       : Math.max(0,record.amount_cents - collected);
     return {...rule,amount};
   }).filter((rule) => rule.amount > 0);

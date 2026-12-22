@@ -296,6 +296,10 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await contact(guest,"Avery Kayaker",email);
     await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
     await expect(guest).toHaveURL(/\/portal\//);
+    const waiverToken=new URL(guest.url()).pathname.split("/").at(-1)!;
+    const staleWaiver=await guest.request.post("/api/tour/waiver",{data:{token:waiverToken,position:1,
+      participant:"Synthetic participant",signer:"Synthetic signer",agree:true,revision:"0".repeat(64)}});
+    expect(staleWaiver.status()).toBe(409);
     await guest.getByRole("button",{name:"Sign waiver 1",exact:true}).click();
     await guest.screenshot({path:"artifacts/guest-waiver.png",animations:"disabled",fullPage:true});
     await guest.getByLabel("Participant 1 name",{exact:true}).fill("Avery Kayaker");
@@ -419,6 +423,12 @@ testWithGuest("a consented deposit and one signed automatic balance settle exact
   await guest.goto(portal);
   await expect(guest.getByRole("checkbox",{name:/automatic balance payment/})).toBeVisible();
   await guest.screenshot({path:"artifacts/tour-balance.png",animations:"disabled",fullPage:true});
+  const balanceToken=portal.split("/").at(-1);
+  const view=await (await guest.request.get("/api/portal?token="+balanceToken)).json();
+  const stale=await guest.request.post("/api/payments/start",{data:{token:balanceToken,purpose:"deposit",saveMethod:true,
+    consent:{...view.autoBalance,amount:view.autoBalance.amount+1}}});
+  expect(stale.status()).toBe(409);
+  expect((await db.from("app_payments").select("id").eq("record_id",id)).data).toEqual([]);
   await guest.getByRole("checkbox",{name:/automatic balance payment/}).check();
   await pay(guest,/^Pay booking deposit/);
   const authority=await db.from("app_tour_balance_authority").update({state:"ready",provider_customer:"cus_synthetic",provider_method:"pm_synthetic"})

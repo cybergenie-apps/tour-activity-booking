@@ -1,4 +1,4 @@
-import { attachTourBalanceAuthority,tourAutoEnabled } from "./tour-auto-balance";
+import { attachTourBalanceAuthority,autoBalanceView,tourAutoEnabled } from "./tour-auto-balance";
 import Stripe from "stripe";
 import type { AppRecord, Charge, PaymentPurpose, Profile } from "./model";
 import { admin, appOrigin, first, integrationsMode, must } from "./database";
@@ -34,7 +34,7 @@ async function authorizedRecord(id: string | undefined, token: string | undefine
 }
 
 export async function beginCheckout(
-  input: {id?:string;token?:string;purpose:PaymentPurpose;saveMethod?:boolean},
+  input: {id?:string;token?:string;purpose:PaymentPurpose;saveMethod?:boolean;consent?:{amount:number;due:string;version:number}},
   profile?: Profile,
 ) {
   const row = await authorizedRecord(input.id,input.token,profile);
@@ -42,6 +42,12 @@ export async function beginCheckout(
   if (mode === "disabled") throw new AppError("Online payments are off for this installation.",503,"PAYMENTS_DISABLED");
   const rule = allowedPayments(entityFor(row.kind),row).find(({purpose}) => purpose === input.purpose);
   if (!rule) throw new AppError("This charge is no longer available.",409,"PAYMENT");
+  if(input.saveMethod) {
+    const current=await autoBalanceView(row);
+    if(!input.token||!tourAutoEnabled()||rule.purpose!=="deposit"||!current?.offer||
+      input.consent?.amount!==current.amount||input.consent.due!==current.due||input.consent.version!==current.version)
+      throw new AppError("The automatic balance terms changed. Review the current amount and date.",409,"STALE");
+  }
   const cadence = rule.period && row.data[rule.period];
   const period = cadence === "month" || cadence === "year" ? cadence : null;
   const db = admin();
@@ -50,7 +56,7 @@ export async function beginCheckout(
   const charge = first(must(await db.rpc("app_begin_payment",{
     p_record:row.id,p_version:row.version,p_purpose:rule.purpose,p_amount:rule.amount,
     p_period:period,p_target:rule.target ?? null,
-    p_save_method:!!input.token && input.saveMethod===true && tourAutoEnabled(),
+    p_save_method:!!input.saveMethod,p_consent_limit:input.consent?.amount??null,p_consent_due:input.consent?.due??null,
   })) as Charge | Charge[]);
   if (mode === "demo") return {payment:charge.id,amount:charge.amount,mode:"demo" as const,url:null};
   if (charge.checkout_url) return {payment:charge.id,amount:charge.amount,mode:"stripe" as const,url:charge.checkout_url};

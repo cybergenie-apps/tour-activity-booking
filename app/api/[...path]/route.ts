@@ -24,7 +24,8 @@ export const maxDuration = 60;
 
 type Context = {params:Promise<{path:string[]}>};
 const token = z.string().min(32).max(128);
-const checkoutSchema = z.object({id:uuid.optional(),token:token.optional(),purpose:z.enum(paymentPurposes),saveMethod:z.boolean().default(false)});
+const checkoutSchema = z.object({id:uuid.optional(),token:token.optional(),purpose:z.enum(paymentPurposes),saveMethod:z.boolean().default(false),
+  consent:z.object({amount:z.number().int().positive(),due:z.iso.datetime({offset:true}),version:z.number().int().positive()}).optional()});
 const completeSchema = z.object({id:uuid.optional(),token:token.optional(),payment:uuid});
 const readToken = (url:URL) => parse(token,url.searchParams.get("token"));
 
