@@ -9,7 +9,7 @@ import { z } from "zod";
 import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
 import { actor, appResponse, authClient, optionalActor, jsonBody, route, sameOrigin } from "@/lib/http";
-import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
+import { intakeRequester, portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
 import { isOperator,locationScope,paymentPurposes, type Profile } from "@/lib/model";
@@ -145,7 +145,8 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data,await optionalActor());
+    const profile=await optionalActor();
+    const saved=await submitIntake(data,profile,intakeRequester(request,profile));
     if(!saved.replayed) {
       const row=await recordById(admin(),saved.id);
       if((row.guest_revision??1)===1) {

@@ -7,11 +7,12 @@ import { admin, first, integrationsMode, must, publicConfig } from "../lib/datab
 import { getPublicTrip,listPublicTrips } from "../lib/tour-discovery";
 import { publicCatalog } from "../lib/public-catalog";
 import { definition } from "../lib/definition";
+import { processTourWaitlist } from "../lib/tour-guest";
 import { queueUpcomingTourReminders } from "../lib/tour-reminders";
 import { createPortalLink, newToken, tokenHash, portalAction, portalRecord, submitIntake } from "../lib/intake";
 import { processMessages, queueMessage } from "../lib/messages";
 import { guestContact } from "../lib/guest-contact";
-import { recordById } from "../lib/records";
+import { assertReader,prepareRecord,recordById,writePrepared } from "../lib/records";
 import { intakeSchema,parse } from "../lib/validation";
 import type { AppRecord, Charge } from "../lib/model";
 
@@ -74,6 +75,28 @@ if(definition.slug==="tour-booking") {
     const linkedRow=await recordById(db,linked.id);
     rows.push(linkedRow);
     assert.equal(linkedRow.customer_id,fixture.ids.member);
+    const legacyId=randomUUID(),replacement=randomUUID();
+    must(await db.from("app_records").insert({id:replacement,kind:"customer",status:"active",title:"Verified replacement guest",data:{email:"replacement@example.test",phone:"+14155550139",sms_consent:true,contact_verified:true}}));
+    must(await db.from("app_records").insert({id:legacyId,kind:"enquiry",status:"new",title:"Legacy request",customer_id:fixture.ids.member,
+      parent_id:fixture.ids.activity,data:{legacy_guest_review:true,customer:fixture.ids.member,activity:fixture.ids.activity,question:"Test"}}));
+    try {
+      const legacyRow=await recordById(db,legacyId);
+      assert.throws(()=>assertReader(account,legacyRow),/could not be found/);
+      assert.equal(await guestContact(db,legacyRow),null);
+      const operator=first(must(await db.from("app_profiles").select("*").eq("role","owner").single()));
+      const reviewed=await writePrepared(db,await prepareRecord(db,{kind:legacyRow.kind,title:legacyRow.title,version:legacyRow.version,
+        data:{reconcile_guest_contact:true}},legacyRow,operator),operator);
+      assert.doesNotThrow(()=>assertReader(account,reviewed));
+      assert.equal((await guestContact(db,reviewed))?.email,fixture.guestEmail);
+      const transferred=await writePrepared(db,await prepareRecord(db,{kind:reviewed.kind,title:reviewed.title,version:reviewed.version,
+        data:{customer:replacement,reconcile_guest_contact:true,reconcile_sms_consent:false}},reviewed,operator),operator);
+      assert.equal(transferred.customer_id,replacement);
+      assert.equal((await guestContact(db,transferred))?.smsConsent,false);
+    } finally {
+      must(await db.from("app_records").delete().eq("id",legacyId));
+      must(await db.from("app_records").delete().eq("id",replacement));
+    }
+
     const unverified=await submitIntake({...initial,requestId:randomUUID(),email:fixture.guestEmail,smsConsent:false});
     const unverifiedRow=await recordById(db,unverified.id);
     rows.push(unverifiedRow);
@@ -254,6 +277,11 @@ if(definition.slug==="tour-booking") {
     assert.match((await check(bucket)).error?.message??"",/RATE_LIMIT:/);
     for(let count=12;count<60;count++)must(await check(bucket+count));
     assert.match((await check(bucket+"other")).error?.message??"",/RATE_LIMIT:/);
+    const requester="requester-"+randomUUID(),secondOffer=randomUUID();
+    try {
+      for(let count=0;count<30;count++)must(await db.rpc("app_check_intake_attempt",{p_key:randomUUID(),p_bucket:bucket+"network"+count,p_offer:secondOffer,p_requester:requester}));
+      assert.match((await db.rpc("app_check_intake_attempt",{p_key:randomUUID(),p_bucket:bucket+"rotated",p_offer:secondOffer,p_requester:requester})).error?.message??"",/RATE_LIMIT:/);
+    } finally {must(await db.from("app_intake_attempts").delete().eq("offer_id",secondOffer));}
   } finally {must(await db.from("app_intake_attempts").delete().eq("offer_id",offer));}
   console.log("✓ Durable requester and departure limits include failed attempts");
 }
@@ -293,6 +321,56 @@ if(definition.slug==="tour-booking") {
       must(await db.from("app_records").delete().in("id",ids.slice(offset,offset+100)));
   }
   console.log("✓ Direct and paged published catalogue, departures and options");
+}
+
+if(definition.slug==="tour-booking") {
+  const activity=randomUUID(),departure=randomUUID(),occupied=randomUUID();
+  const records:AppRecord[]=[];
+  try {
+    must(await db.from("app_records").insert([
+      {id:activity,kind:"activity",title:"Synthetic free trip",status:"active",data:{public:true,auto_waitlist:true,allow_pay_later:true}},
+      {id:departure,kind:"departure",title:"Synthetic sold-out departure",status:"open",starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,
+        data:{activity,resources:[],capacity:1,public:true,amount:0}}
+    ]));
+    must(await db.from("app_records").insert({id:occupied,kind:"reservation",title:"Occupied places",status:"confirmed",parent_id:departure,
+      starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,data:{quantity:1}}));
+    must(await db.from("app_allocations").insert({record_id:occupied,resource_id:departure,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,quantity:1}));
+    const request=parse(intakeSchema,{requestId:randomUUID(),mode:"reservation",offer:departure,name:"Synthetic guest",
+      email:"waitlist-"+randomUUID()+"@example.test",payLater:true,data:{quantity:1}});
+    await assert.rejects(()=>submitIntake(request),/too few spaces/);
+    const accepted=await submitIntake({...request,waitlist:true});
+    assert.equal(accepted.status,"waitlisted");
+    records.push(await recordById(db,accepted.id));
+    await processTourWaitlist();
+    assert.equal((await recordById(db,accepted.id)).status,"waitlisted");
+    must(await db.from("app_allocations").delete().eq("record_id",occupied));
+    await processTourWaitlist();
+    assert.equal((await recordById(db,accepted.id)).status,"requested");
+    assert.deepEqual(must(await db.from("app_allocations").select("record_id").eq("record_id",accepted.id)),[]);
+    const account=first(must(await db.from("app_profiles").select("*").eq("customer_id",fixture.ids.member).single()));
+    must(await db.from("app_records").update({amount_cents:2500,data:{activity,resources:[],capacity:1,public:true,amount:2500}}).eq("id",departure));
+    must(await db.from("app_allocations").insert({record_id:occupied,resource_id:departure,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,quantity:1}));
+    const returning=await submitIntake({...request,requestId:randomUUID(),email:fixture.guestEmail,waitlist:true},account);
+    assert.equal(returning.status,"waitlisted");
+    records.push(await recordById(db,returning.id));
+    must(await db.from("app_allocations").delete().eq("record_id",occupied));
+    await processTourWaitlist();
+    assert.equal((await recordById(db,returning.id)).status,"confirmed");
+    const past=new Date(Date.now()-86400000).toISOString(),end=new Date(Date.now()-82800000).toISOString();
+    must(await db.from("app_records").update({starts_at:past,ends_at:end}).eq("id",departure));
+    await portalAction(accepted.portal.split("/").pop()!,"cancel","");
+    assert.equal((await recordById(db,accepted.id)).status,"cancelled");
+  } finally {
+    if(records.length) {
+      const ids=records.map(row=>row.id);
+      must(await db.from("app_messages").delete().in("record_id",ids));
+      must(await db.from("app_records").delete().in("id",ids));
+      must(await db.from("app_records").delete().in("id",records.map(row=>row.customer_id!).filter(id=>id!==fixture.ids.member)));
+    }
+    must(await db.from("app_records").delete().eq("id",occupied));
+    must(await db.from("app_records").delete().in("id",[departure,activity]));
+  }
+  console.log("✓ Explicit anonymous waitlist classification, unheld review and cancellation");
 }
 
 const resource = first(must(await db.from("app_records").insert({kind:"resource",title:"Synthetic race room",

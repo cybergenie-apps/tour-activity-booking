@@ -359,3 +359,6 @@ tbody tr:hover { background:#f8faf8; }
   .trip-departure > span:first-child { grid-column:1 / -1; }
   .trip-departure .button { grid-column:2; }
 }
+
+.trip-index .feed-panel { padding:14px; }
+.trip-index .feed-panel > h2 { margin:0 0 .6rem; }

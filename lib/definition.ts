@@ -3,8 +3,8 @@ import { activityFields, adjustmentFields, amount, assignee, contact, count, cus
 
 export const definition: AppDefinition = {
   slug:"tour-booking",title:"Tour Booking",
-  headline:"Take bookings for your next adventure.",
-  summary:"Schedule departures, protect capacity, and get every guest ready to check in.",
+  headline:"Explore tours and book your next adventure.",
+  summary:"Compare published tours and departure times, reserve places, or ask the operator a question.",
   workspaceIntro:"See upcoming departures, checkout holds, and the guests heading out today.",
   accent:"#245d77",focus:["departure","reservation","change_request"],
   metrics:[
@@ -16,7 +16,7 @@ export const definition: AppDefinition = {
   entities:[
     {key:"enquiry",label:"Enquiry",plural:"Trip enquiries",description:"Respond to trip questions and convert enquiries into bookings.",
       section:"operations",icon:"inbox",states:["new","in_review","responded","converted","archived"],parent:"activity",
-      fields:[customer,location,ref("activity","Trip","activity",true),assignee,{...note("question","Question"),required:true},note("internal","Sales notes")],
+      fields:[customer,location,{...toggle("reconcile_guest_contact","Confirm verified contact for this request"),hint:"Use the assigned guest’s verified contact details for this record."},toggle("reconcile_sms_consent","Guest confirmed SMS to this number"),ref("activity","Trip","activity",true),assignee,{...note("question","Question"),required:true},note("internal","Sales notes")],
       expose:["activity","question"],
       conversion:[{label:"Create booking",target:"reservation",when:["new","in_review","responded"],copy:{
         customer:"customer",location:"location",guest_notes:"question"}}]},
@@ -38,7 +38,7 @@ export const definition: AppDefinition = {
       icon:"ticket",section:"operations",states:["pending","requested","confirmed","waitlisted","checked_in","completed","expired","cancelled","refunded"],parent:"departure",
       flow:{pending:["confirmed","cancelled","expired"],requested:["pending","confirmed","waitlisted","cancelled"],confirmed:["checked_in","cancelled","refunded"],waitlisted:["pending","requested","confirmed","cancelled"],
         checked_in:["completed"],completed:[],expired:["pending","cancelled"],cancelled:["refunded"],refunded:[]},
-      fields:[customer,location,ref("departure","Departure","departure",true),{key:"tier_lines",label:"Traveler mix",type:"tiers",target:"ticket_tier"},
+      fields:[customer,location,{...toggle("reconcile_guest_contact","Confirm verified contact for this request"),hint:"Use the assigned guest’s verified contact details for this record."},toggle("reconcile_sms_consent","Guest confirmed SMS to this number"),ref("departure","Departure","departure",true),{key:"tier_lines",label:"Traveler mix",type:"tiers",target:"ticket_tier"},
         refs("addons","Add-ons","addon"),count("quantity","Guests",1,1,50),text("coupon","Coupon code"),price("amount","Total override"),
         ...adjustmentFields,select("source","Booking source",["Online","Desk","Phone","Referral","Partner"],"Online"),
         note("guest_notes","Guest notes"),note("meeting","Meet-up instructions"),note("waiver_text","Waiver text"),

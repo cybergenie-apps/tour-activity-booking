@@ -165,6 +165,7 @@ export function RecordEditor({entity,record,initial,records,shared,people,profil
       {error ? <Failure>{error}</Failure>:null}
       {notice ? <p className="notice" role="status">{notice}</p>:null}
       {tab==="details" ? <>
+        {operator&&record?.data.legacy_guest_review===true?<p className="notice">Verify that this request belongs to the assigned guest before enabling account access or automatic delivery.</p>:null}
         {bookingAnswers.length?<section className="panel-gap pad-divider">
           <h3>Trip question answers</h3><dl className="read-grid">
             {bookingAnswers.map(({key,label,value})=><div key={key}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
@@ -183,9 +184,11 @@ export function RecordEditor({entity,record,initial,records,shared,people,profil
               onChange={(event)=>setTitle(event.target.value)}/></label>
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
               {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
-            {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
+            {entity.fields.filter(field=>(operator||["starts_at","ends_at","resolution"].includes(field.key))&&
+              (!["reconcile_guest_contact","reconcile_sms_consent"].includes(field.key)||!!record&&(record.data.legacy_guest_review===true||!!record.data.intake_contact_id)&&
+                (field.key==="reconcile_guest_contact"||data.reconcile_guest_contact===true))).map((field)=><FieldInput key={field.key}
               field={field} timezone={timeZone} value={data[field.key]} records={[...records,...shared]} people={people}
-              change={(value)=>setData((before)=>({...before,[field.key]:value,...(entity.key==="customer"&&["email","phone"].includes(field.key)?{contact_verified:false}:{})}))}/>)}
+              change={(value)=>setData((before)=>({...before,[field.key]:value,...(entity.key==="customer"&&["email","phone"].includes(field.key)?{contact_verified:false,...(field.key==="phone"?{sms_consent:false}:{})}:{})}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
               <div className="actions"><select id="price-book-select" value={priceItem} onChange={(event)=>setPriceItem(event.target.value)}>

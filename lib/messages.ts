@@ -29,10 +29,13 @@ export async function queueMessage(
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
   const binding=guestBinding(row);
-  const dedup=input.dedup && binding.guest_revision>1?input.dedup+":"+binding.guest_revision:input.dedup;
+  let dedup=input.dedup && binding.guest_revision>1?input.dedup+":"+binding.guest_revision:input.dedup;
   if(dedup) {
-    const existing=must(await db.from("app_messages").select("id").eq("dedup_key",dedup).maybeSingle());
-    if(existing)return {status:"already_queued"};
+    const existing=must(await db.from("app_messages").select("id,status,guest_revision").eq("dedup_key",dedup).maybeSingle());
+    if(existing?.status==="suppressed"&&existing.guest_revision===null) {
+      dedup+=":bound:"+binding.guest_revision;
+      if(must(await db.from("app_messages").select("id").eq("dedup_key",dedup).maybeSingle()))return {status:"already_queued"};
+    }else if(existing)return {status:"already_queued"};
   }
   const token = input.link ? newToken() : null;
   let body = input.body;
@@ -154,7 +157,7 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   // Reserve the provider submission before sending. A network failure can leave
   // acceptance unknown, and a second submission could send a duplicate text.
   const reserved = must(await db.from("app_messages").update({
-    status: "unconfirmed", leased_at: null, last_error: unconfirmedSmsNote,
+    status: "unconfirmed", leased_at: new Date().toISOString(), last_error: unconfirmedSmsNote,
   }).eq("id", job.id).eq("status", "sending").eq("attempts", job.attempts).select("id").maybeSingle());
   if (!reserved) return null;
   return { ...await submitTwilioSms(message), expectedStatus: "unconfirmed" };

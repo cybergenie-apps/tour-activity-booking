@@ -265,5 +265,6 @@ export function canView(profile: Profile, record: AppRecord) {
   if (scope && scope !== (record.kind === "location" ? record.id : record.location_id)) return false;
   if (isOperator(profile)) return true;
   if (profile.role === "vendor") return record.assignee_id === profile.id;
+  if(record.data.legacy_guest_review===true)return false;
   return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
 }

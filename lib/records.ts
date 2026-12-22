@@ -176,7 +176,10 @@ export async function prepareRecord(
   }
   const zone = await timezoneFor(db,entity,input,previous);
   const data = normalizeDraft(entity,input,zone,previous);
-  if(entity.key==="customer" && previous && (data.email!==previous.data.email || data.phone!==previous.data.phone) && input.data?.contact_verified!==true) data.contact_verified=false;
+  if(entity.key==="customer"&&previous) {
+    if((data.email!==previous.data.email||data.phone!==previous.data.phone)&&input.data?.contact_verified!==true)data.contact_verified=false;
+    if(data.phone!==previous.data.phone&&input.data?.sms_consent!==true)data.sms_consent=false;
+  }
   if(entity.key==="activity")bookingQuestions(data.booking_questions);
   if(entity.key==="tour_template") {
     const subject=renderTourTemplate(stringValue(data.subject),tourMessageVariables);
@@ -225,6 +228,23 @@ export async function prepareRecord(
     if (zone === defaultZone && occurrence?.data.timezone) data.timezone = occurrence.data.timezone;
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
+  if(previous && input.data?.reconcile_guest_contact===true && (previous.data.legacy_guest_review===true||previous.data.intake_contact_id)) {
+    const contact=customer?references.get(customer):undefined;
+    if(!profile||!isOperator(profile)||contact?.kind!=="customer"||contact.status!=="active"||
+      contact.data.contact_verified!==true||!canView(profile,contact))
+      throw new AppError("Verify the assigned guest contact at an accessible location before confirming this record.",409,"CONSENT");
+    if(input.data.reconcile_sms_consent===true&&contact.data.sms_consent!==true)
+      throw new AppError("Record the guest’s permission for the verified mobile number first.",409,"CONSENT");
+    Object.assign(data,{legacy_guest_review:false,intake_contact_id:contact.id,intake_contact_version:contact.version,
+      intake_name:contact.title,intake_email:contact.data.email??"",intake_phone:contact.data.phone??"",
+      intake_original_email:contact.data.email??"",intake_original_phone:contact.data.phone??"",
+      intake_original_contact_verified:true,intake_original_sms_consent:contact.data.sms_consent===true,
+      intake_sms_consent:input.data.reconcile_sms_consent===true});
+  }
+  if(entity.key==="enquiry"||entity.key==="reservation") {
+    data.reconcile_guest_contact=false;
+    data.reconcile_sms_consent=false;
+  }
 
   const assignee = referenceId(data.assignee);
   if (assignee) {
@@ -246,7 +266,7 @@ export async function prepareRecord(
   }
   if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
 
-  if (entity.key==="reservation" && occurrence && (!previous || previous.parent_id!==occurrence.id || ["requested","waitlisted"].includes(previous.status))) {
+  if (entity.key==="reservation" && occurrence && (!previous || previous.parent_id!==occurrence.id || reserve?.states.includes(status)&&["requested","waitlisted"].includes(previous.status))) {
     const activity = await recordById(db,stringValue(occurrence.data.activity));
     if (!acceptsTourBooking(activity,occurrence.starts_at,Date.now())) {
       throw new AppError("The booking window is closed for this departure.",409,"SCHEDULE");
@@ -313,7 +333,7 @@ export async function prepareRecord(
     data.auto_balance_offer=activity.data.auto_charge_balance===true && numberValue(activity.data.payment_days)>0 && deposit>0 && deposit<amount;
     data.balance_due_at=start?new Date(Math.max(Date.now(),Date.parse(start)-numberValue(activity.data.payment_days)*86400000)).toISOString():null;
   }
-  if(entity.key==="reservation")data.booking_deposit=Math.min(amount,numberValue(data.booking_deposit));
+  if(entity.key==="reservation"&&(!previous||amount!==previous.amount_cents))data.booking_deposit=Math.min(amount,numberValue(data.booking_deposit));
   if (entity.key === "enrollment" && occurrence && !data.pass && numberValue(data.amount) === 0) amount = occurrence.amount_cents;
   if (numberValue(data.deposit) > amount) throw new AppError("The deposit cannot exceed the total.");
 

@@ -4,15 +4,20 @@ alter table public.app_portal_links add column customer_id uuid, add column gues
 alter table public.app_messages add column customer_id uuid, add column guest_revision integer;
 
 -- Retain existing hashes and messages. Only unchanged records with a known guest
--- can safely retain legacy link authority. Unbound links fail closed.
+-- can safely retain legacy link authority if the initial intake issued the token in the same transaction. Other unbound links fail closed.
 update public.app_portal_links l set customer_id=r.customer_id, guest_revision=r.guest_revision
-from public.app_records r where r.id=l.record_id and r.customer_id is not null and r.updated_at<=l.created_at;
+from public.app_records r join public.app_intake i on i.record_id=r.id
+where r.id=l.record_id and r.customer_id is not null and r.version=1
+  and r.updated_at=r.created_at and i.created_at=r.created_at and l.created_at=i.created_at;
 update public.app_messages set status='suppressed',leased_at=null
 where status in ('queued','retry','sending') and coalesce(dedup_key,'') not like 'alert:%';
 
 create function public.app_guest_transfer() returns trigger language plpgsql set search_path=public,pg_catalog as $$
 begin
   if old.customer_id is not distinct from new.customer_id then return new; end if;
+  if old.kind='reservation' and exists(select 1 from public.app_tour_waivers where reservation_id=old.id) then
+    raise exception 'SCHEDULE: Signed participant waivers belong to this booking. Create a new booking to transfer the guests.';
+  end if;
   if exists(select 1 from public.app_payments where record_id=old.id and status in ('open','issue'))
     or exists(select 1 from public.app_tour_balance_authority where reservation_id=old.id and state='running') then
     raise exception 'PAYMENT: Resolve the current payment before transferring a guest.';
@@ -20,15 +25,23 @@ begin
   update public.app_tour_balance_authority set state='revoked',provider_customer=null,provider_method=null
     where reservation_id=old.id and state in ('ready','awaiting_deposit');
   update public.app_messages set status='suppressed',leased_at=null
-    where record_id=old.id and status in ('queued','retry') and coalesce(dedup_key,'') not like 'alert:%';
-  if exists(select 1 from public.app_messages where record_id=old.id and status='sending') then
+    where record_id=old.id and (status in ('queued','retry') or status='sending' and leased_at<clock_timestamp()-interval '10 minutes')
+      and coalesce(dedup_key,'') not like 'alert:%';
+  if exists(select 1 from public.app_messages where record_id=old.id and
+    (status='sending' or status='unconfirmed' and leased_at>clock_timestamp()-interval '10 minutes')) then
     raise exception 'STALE: Wait for the current guest message to finish before transferring.';
   end if;
   new.guest_revision:=old.guest_revision+1;
   new.version:=greatest(new.version,old.version+1);
   new.updated_at:=now();
-  new.data:=(new.data - array['intake_contact_id','intake_contact_version','intake_name','intake_email','intake_phone','intake_sms_consent','intake_verified'])
-    || jsonb_build_object('customer',new.customer_id);
+  new.data:=(new.data - array['intake_verified','intake_pay_later']) || jsonb_build_object('customer',new.customer_id);
+  -- An operator may reconcile an explicitly verified new contact in the same save.
+  -- Otherwise discard the prior guest's request-specific delivery details.
+  if new.customer_id is null or new.data->>'intake_contact_id' is distinct from new.customer_id::text
+    or new.data->>'intake_contact_id' is not distinct from old.data->>'intake_contact_id' then
+    new.data:=new.data - array['intake_contact_id','intake_contact_version','intake_name','intake_email','intake_phone','intake_sms_consent',
+      'intake_original_email','intake_original_phone','intake_original_sms_consent','intake_original_contact_verified'];
+  end if;
   return new;
 end;
 $$;
@@ -70,7 +83,9 @@ begin
   end if;
   update public.app_tour_balance_authority set state='revoked',provider_customer=null,provider_method=null
     where reservation_id=p_record and state in ('awaiting_deposit','ready');
-  return found;
+  if not found then return false; end if;
+  update public.app_records set version=version+1,updated_at=now() where id=p_record;
+  return true;
 end;
 $$;
 revoke all on function public.app_revoke_guest_balance(uuid,integer) from public,anon,authenticated;
@@ -105,6 +120,9 @@ begin
       'data',coalesce(p_row->'data','{}') || jsonb_build_object(
         'customer',contact.id,'intake_contact_id',contact.id,'intake_contact_version',contact.version,
         'intake_name',p_contact->>'name','intake_email',p_contact->>'email','intake_phone',p_contact->>'phone',
+        'intake_original_email',coalesce(contact.data->>'email',''),'intake_original_phone',coalesce(contact.data->>'phone',''),
+        'intake_original_contact_verified',coalesce((contact.data->>'contact_verified')::boolean,false),
+        'intake_original_sms_consent',coalesce((contact.data->>'sms_consent')::boolean,false),
         'intake_sms_consent',coalesce((p_contact->>'sms_consent')::boolean,false)));
   end if;
   saved := public.app_save_record(null,p_row,p_resources,p_quantity,p_credit,
@@ -115,4 +133,3 @@ begin
   return saved;
 end
 $$;
-

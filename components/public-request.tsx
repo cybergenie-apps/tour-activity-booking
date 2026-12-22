@@ -59,8 +59,20 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
   const quantityMax=waitlistChosen?50:Math.min(50,selected?.available||50);
   async function retryAvailability() {
     setCatalogLoading(true);setCatalogError("");
-    try {setCatalog(await requestJson<CatalogResponse>("public"));}
-    catch(error){setCatalogError(messageOf(error));}
+    try {
+      const updated=await requestJson<CatalogResponse>("public");
+      setCatalog(updated);
+      const current=updated.catalog[mode.key]?.find(item=>item.id===offer);
+      if(current&&mode.kind==="reservation") {
+        const options=updated.options.filter(item=>item.activity===current.detail.activity&&
+          availableAtLocation(item.location,stringValue(current.detail.location)||null));
+        const tiers=new Set(options.filter(item=>item.kind==="ticket_tier").map(item=>item.id));
+        const addons=new Set(options.filter(item=>item.kind==="addon").map(item=>item.id));
+        setData(previous=>({...previous,tier_lines:valueArray(previous.tier_lines).filter(line=>tiers.has(line.split(":")[0])),
+          addons:valueArray(previous.addons).filter(id=>addons.has(id))}));
+        if(stringValue(current.detail.booking_question_schema)!==questionSchema)setBookingAnswers({});
+      }
+    }catch(error){setCatalogError(messageOf(error));}
     finally{setCatalogLoading(false);}
   }
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
@@ -92,7 +104,6 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       setError(messageOf(error));
       if (error instanceof ApiError && (error.code === "CAPACITY" || error.code === "SCHEDULE" || error.code === "OFFER")) {
         await retryAvailability();
-        if(error.code==="OFFER")setBookingAnswers({});
       }
     } finally { setBusy(false); }
   }
@@ -177,7 +188,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       {fields.some((field) => field.type === "datetime") ? <p className="muted">Times shown in {timezone.replaceAll("_"," ")}.</p> : null}
       <div className="actions">
         <button className="button primary" type="submit" disabled={busy || catalogLoading || !!catalogError || !!savedLink || !!mode.catalog && (!selected || partyBlocked)}>
-          {busy?"Saving…":overCapacity&&waitlistChosen&&!payLater?"Join waitlist":mode.button}<Glyph name="right" size={17}/>
+          {busy?"Saving…":overCapacity&&waitlistChosen?"Join waitlist":mode.button}<Glyph name="right" size={17}/>
         </button>
       </div>
     </form>

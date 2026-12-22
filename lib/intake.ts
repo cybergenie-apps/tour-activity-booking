@@ -1,5 +1,7 @@
 import { z } from "zod";
+import {isIP} from "node:net";
 import { travelerLines } from "./traveler-pricing";
+import { departureSeats } from "./tour-availability";
 import { autoBalanceView } from "./tour-auto-balance";
 import { tourWaivers,tourWaiverRevision } from "./tour-waivers";
 import { bookingQuestions,validateBookingAnswers } from "./booking-questions";
@@ -66,13 +68,20 @@ function inputValue(value: unknown): FieldValue {
   return null;
 }
 
-export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
+export function intakeRequester(request:Request,profile?:Profile|null,vercel=process.env.VERCEL) {
+  if(profile?.active)return "account:"+profile.id;
+  const address=vercel==="1"?request.headers.get("x-vercel-forwarded-for"):null;
+  return address&&isIP(address)?"network:"+address.toLowerCase():null;
+}
+
+export async function submitIntake(input: IntakeInput, profile?:Profile|null,requester?:string|null) {
   const db = admin();
   const mode = modeFor(input.mode);
   const entity = entityFor(mode.kind);
   const fingerprint=createHmac("sha256",linkSecret()).update(input.email).digest("hex");
   const token=createHmac("sha256",linkSecret()).update(input.requestId+":"+fingerprint).digest("base64url");
-  const prior=must(await db.rpc("app_check_intake_attempt",{p_key:input.requestId,p_bucket:fingerprint,p_offer:input.offer??null}));
+  const requesterBucket=requester?createHmac("sha256",linkSecret()).update("requester:"+requester).digest("hex"):null;
+  const prior=must(await db.rpc("app_check_intake_attempt",{p_key:input.requestId,p_bucket:fingerprint,p_offer:input.offer??null,p_requester:requesterBucket}));
   if(prior) {
     const saved=await portalRecord(db,token);
     return {portal:"/portal/"+token,status:saved.status,id:saved.id,replayed:true};
@@ -144,7 +153,7 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
       const options=must(await db.from("app_records").select("id,kind,status,data,location_id").in("id",[...selectedOptions.keys()])) as AppRecord[];
       if(options.length!==selectedOptions.size || options.some(item=>item.kind!==selectedOptions.get(item.id)||item.status!=="active"||
         item.data.public!==true||item.data.activity!==activity.id||!availableAtLocation(item.location_id,offer.location_id))) {
-        throw new AppError("A selected ticket or add-on is unavailable.");
+        throw new AppError("A selected ticket or add-on is unavailable.",409,"OFFER");
       }
     }
   }
@@ -182,7 +191,18 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
     let prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
     if(mode.kind==="reservation" && !prepared.row.amount_cents && nextStatus==="pending")
       prepared=await prepareRecord(db,{id:prepared.row.id,kind:mode.kind,title,status:verified?"confirmed":"requested",data});
-    if(mode.kind==="reservation")prepared.row.data.intake_verified=verified;
+    if(mode.kind==="reservation") {
+      if(prepared.row.status==="requested"&&offer) {
+        const seats=(await departureSeats(db,[offer.id]))[offer.id];
+        if(seats===undefined)throw new AppError("This departure is no longer available.",409,"OFFER");
+        if(prepared.quantity>seats) {
+          if(!allowWaitlist||!input.waitlist)throw new AppError("There are too few spaces for this party.",409,"CAPACITY");
+          prepared=await prepareRecord(db,{id:prepared.row.id,kind:mode.kind,title,status:"waitlisted",data});
+        }
+      }
+      prepared.row.data.intake_verified=verified;
+      prepared.row.data.intake_pay_later=deferPayment;
+    }
     if(waiverRevision) prepared.row.data.waiver_template=waiverRevision;
     if(questions) {
       prepared.row.data.booking_question_schema=questions.schema;
@@ -230,6 +250,11 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   data.payment_status = row.data.payment_status ?? null;
   data.balance_due_at = row.data.balance_due_at ?? null;
   if (row.kind==="reservation") data.traveler_summary=row.data.traveler_summary ?? [];
+  const participants=await tourWaivers(db,row);
+  const autoBalance=await autoBalanceView(row);
+  const current=await recordById(db,row.id);
+  if(guestBinding(current).guest_revision!==guestBinding(row).guest_revision)
+    throw new AppError("This booking changed. Reopen the current customer link.",409,"STALE");
   return {
     id:row.id,kind:row.kind,title:row.title,status:expired ? "expired" : row.status,amount_cents:row.amount_cents,
     paid_cents:numberValue(row.data.paid_cents),hold_until:row.hold_until,starts_at:row.starts_at,ends_at:row.ends_at,data,
@@ -240,8 +265,8 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
     canMessage:["reservation","ticket","event","inquiry","enquiry","request","enrollment"].includes(row.kind) &&
       !["cancelled","refunded","closed","completed","expired"].includes(row.status),
     canWaive:false,
-    participants:await tourWaivers(db,row),waiverRevision:tourWaiverRevision(row),
-    autoBalance:await autoBalanceView(row),
+    participants,waiverRevision:tourWaiverRevision(row),
+    autoBalance,
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),
   };
 }

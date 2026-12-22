@@ -6,7 +6,7 @@ import { definition } from "@/lib/definition";
 
 export const dynamic="force-dynamic";
 export function generateMetadata() {
-  return publicPageMetadata("/","Tour Booking | Explore tours and rentals",definition.summary);
+  return publicPageMetadata("/","Tour Booking | Explore tours and rentals","Find published tours and rentals, view departure availability, and book places or ask the operator a question.");
 }
 
 export default function Home() {

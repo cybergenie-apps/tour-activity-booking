@@ -1,3 +1,4 @@
+import {intakeRequester} from "../lib/intake";
 import {searchOrigin} from "../lib/public-seo";
 import { contactDelivery } from "../lib/guest-contact";
 import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../lib/twilio";
@@ -30,12 +31,22 @@ test("guest contact delivery respects the request and current verified details",
     customer_id:null,location_id:null,assignee_id:null,parent_id:null,starts_at:null,ends_at:null,hold_until:null,amount_cents:0,version:1,created_at:"",updated_at:""};
   const record={...contact,id:"booking",kind:"reservation",customer_id:contact.id,data:{intake_contact_id:contact.id,
     intake_contact_version:1,intake_name:"New guest",intake_email:"member@example.test",intake_phone:"+14155550102",intake_sms_consent:false}};
-  assert.equal(contactDelivery(record,contact)?.phone,"+14155550102");
-  assert.equal(contactDelivery(record,contact)?.smsConsent,false);
-  assert.equal(contactDelivery(record,{...contact,version:2}),null);
+  assert.equal(contactDelivery({...record,data:{...record.data,intake_original_phone:"+14155550101"}},contact)?.phone,"+14155550102");
+  assert.equal(contactDelivery({...record,data:{...record.data,intake_original_phone:"+14155550101"}},contact)?.smsConsent,false);
+  const captured={...record,data:{...record.data,intake_original_phone:"+14155550101",intake_original_email:"member@example.test"}};
+  assert.equal(contactDelivery(captured,{...contact,version:2})?.phone,"+14155550102");
+  assert.equal(contactDelivery(captured,{...contact,version:2,data:{...contact.data,phone:"+14155550109",contact_verified:true}}),null);
   assert.equal(contactDelivery({...record,data:{}},contact),null);
+  assert.equal(contactDelivery({...captured,data:{...captured.data,legacy_guest_review:true}},{...contact,data:{...contact.data,contact_verified:true}}),null);
   assert.equal(contactDelivery(record,{...contact,id:"other"}),null);
-  assert.equal(contactDelivery(record,{...contact,version:2,data:{...contact.data,contact_verified:true}})?.smsConsent,false);
+  assert.equal(contactDelivery(captured,{...contact,version:2,data:{...contact.data,contact_verified:true}})?.smsConsent,false);
+});
+test("only authenticated accounts or the trusted hosted address identify intake requesters",()=>{
+  const request=new Request("https://example.test",{headers:{"x-forwarded-for":"192.0.2.11","x-vercel-forwarded-for":"192.0.2.12"}});
+  assert.equal(intakeRequester(request,null,"0"),null);
+  assert.equal(intakeRequester(request,null,"1"),"network:192.0.2.12");
+  const profile:Profile={id:"member",name:"Guest",role:"customer",active:true,customer_id:"guest",location_id:null};
+  assert.equal(intakeRequester(request,profile,"1"),"account:member");
 });
 test("public indexing requires an explicit canonical production origin",()=>{
   const env={PUBLIC_INDEXING_ENABLED:"true",APP_URL:"https://booking.example.test",VERCEL_ENV:"production",INTEGRATIONS_MODE:"live",NODE_ENV:"production"} as NodeJS.ProcessEnv;

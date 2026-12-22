@@ -1,4 +1,5 @@
 import {guestContact} from "./guest-contact";
+import {departureSeats} from "./tour-availability";
 import { z } from "zod";
 import { isPublicDeparture } from "./public-catalog";
 import { admin,must } from "./database";
@@ -42,14 +43,15 @@ export async function guestMoveChoices(profile:Profile,id:string) {
 export async function guestMove(profile:Profile,input:unknown) {
   const form=parse(z.object({id:uuid,departure:uuid,version:z.number().int().min(1)}),input);
   const {db,booking,activity,departure}=await moveContext(profile,form.id);
+  if(form.version!==booking.version)throw new AppError("This booking changed. Refresh it before moving.",409,"STALE");
   if(form.departure===booking.parent_id) return {status:"moved"};
   const destination=await recordById(db,form.departure);
   if(!isPublicDeparture(destination,activity)||destination.location_id!==departure.location_id) throw new AppError("Choose an available departure on this trip.");
-  const prepared=await prepareRecord(db,{id:booking.id,kind:booking.kind,title:booking.title,version:form.version,data:{
+  const prepared=await prepareRecord(db,{id:booking.id,kind:booking.kind,title:booking.title,version:booking.version,data:{
     departure:destination.id,meeting:destination.data.meeting||"",location:destination.location_id,
   }},booking);
   if(prepared.row.amount_cents!==booking.amount_cents) throw new AppError("This date changes the price. Request an operator review.",409);
-  const saved=await writePrepared(db,prepared,undefined,{origin:"guest_move"});
+  const saved=await writePrepared(db,prepared,undefined,{origin:"guest_move",guest_revision:booking.guest_revision??1});
   if(saved.customer_id && saved.starts_at) {
     const contact=await guestContact(db,saved);
     if(contact?.email) {
@@ -72,7 +74,10 @@ export async function processTourWaitlist() {
     if(departure.status!=="open"||activity.data.auto_waitlist!==true) continue;
     try {
       const customer=row.customer_id?await recordById(db,row.customer_id):null;
-      const status=row.amount_cents?"pending":row.data.intake_verified===true&&row.data.intake_contact_id===row.customer_id||customer?.data.contact_verified===true?"confirmed":"requested";
+      const verified=row.data.legacy_guest_review!==true&&(row.data.intake_verified===true&&row.data.intake_contact_id===row.customer_id||customer?.data.contact_verified===true);
+      const unpaid=!row.amount_cents||row.data.intake_pay_later===true;
+      const status=unpaid?(verified?"confirmed":"requested"):"pending";
+      if(status==="requested"&&((await departureSeats(db,[departure.id]))[departure.id]??0)<numberValue(row.data.quantity))continue;
       const prepared=await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,status},row);
       const saved=await writePrepared(db,prepared,undefined,{origin:"waitlist_offer"});
       if(status==="requested") {await queueUpdate(saved,"operator-review");continue;}

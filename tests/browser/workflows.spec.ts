@@ -171,7 +171,8 @@ test("guest move options and shared activity prices follow the departure locatio
   await expect(page.getByLabel(/Local excursion tier/)).toHaveCount(0);
   const denied=await page.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"reservation",offer:fixture.ids.sharedRemote,
     name:"Sample guest",email:uniqueEmail("tier"),data:{quantity:1,tier_lines:[option.id+":1"]}}});
-  expect(denied.status()).toBe(400);
+  expect(denied.status()).toBe(409);
+  expect((await denied.json()).code).toBe("OFFER");
   await page.goto("/request?offer="+fixture.ids.sharedLocalNext);
   await expect(page.getByLabel(/Local excursion tier/)).toBeVisible();
 });

@@ -1,3 +1,9 @@
+-- Older public records may have shared a contact matched solely by a supplied email.
+-- Preserve them, but require a per-record operator identity decision for linked account/delivery authority.
+update public.app_records r set data=r.data||jsonb_build_object('legacy_guest_review',true)
+where exists(select 1 from public.app_intake i where i.record_id=r.id)
+  and not (r.data ? 'intake_contact_id');
+
 -- Public requests retain their own delivery details. Only an explicit trusted link reuses a guest.
 create or replace function public.app_create_intake(p_key uuid,p_bucket text,p_contact jsonb,p_row jsonb,
   p_resources uuid[],p_quantity integer,p_credit uuid,p_token_hash text,p_token_expires timestamptz)
@@ -28,6 +34,9 @@ begin
       'data',coalesce(p_row->'data','{}') || jsonb_build_object(
         'customer',contact.id,'intake_contact_id',contact.id,'intake_contact_version',contact.version,
         'intake_name',p_contact->>'name','intake_email',p_contact->>'email','intake_phone',p_contact->>'phone',
+        'intake_original_email',coalesce(contact.data->>'email',''),'intake_original_phone',coalesce(contact.data->>'phone',''),
+        'intake_original_contact_verified',coalesce((contact.data->>'contact_verified')::boolean,false),
+        'intake_original_sms_consent',coalesce((contact.data->>'sms_consent')::boolean,false),
         'intake_sms_consent',coalesce((p_contact->>'sms_consent')::boolean,false)));
   end if;
   saved := public.app_save_record(null,p_row,p_resources,p_quantity,p_credit,
@@ -38,4 +47,3 @@ begin
   return saved;
 end
 $$;
-

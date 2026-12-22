@@ -11,15 +11,11 @@ $$;
 revoke all on function public.app_tour_payment_amount(public.app_records,text,integer) from public,anon,authenticated;
 grant execute on function public.app_tour_payment_amount(public.app_records,text,integer) to service_role;
 
--- Legacy consent cannot be increased to cover a smaller checkout after an offline receipt.
-update public.app_tour_balance_authority a set state='revoked',provider_customer=null,provider_method=null
-from public.app_records r,public.app_payments p where a.reservation_id=r.id and a.deposit_id=p.id and a.state in ('ready','awaiting_deposit')
-  and (coalesce((r.data->>'booking_deposit')::integer,0)<=0 or r.amount_cents<=coalesce((r.data->>'booking_deposit')::integer,0)
-    or a.limit_cents<=greatest(0,coalesce((r.data->>'booking_deposit')::integer,0)-p.amount)
-    or a.due_at is distinct from (r.data->>'balance_due_at')::timestamptz);
-update public.app_tour_balance_authority a set limit_cents=least(a.limit_cents,r.amount_cents-(r.data->>'booking_deposit')::integer,
-  a.limit_cents-greatest(0,(r.data->>'booking_deposit')::integer-p.amount))
-from public.app_records r,public.app_payments p where a.reservation_id=r.id and a.deposit_id=p.id and a.state in ('ready','awaiting_deposit');
+-- Pre-upgrade saved methods have no reliable guest-ownership binding or exact consent.
+-- Keep the authorization and payment history, but require a new opt-in or reconciliation.
+update public.app_tour_balance_authority set state='revoked',provider_customer=null,provider_method=null
+where state in ('ready','awaiting_deposit');
+update public.app_tour_balance_authority set state='review' where state='running';
 
 create or replace function public.app_save_record(p_actor uuid, p_row jsonb, p_resources uuid[] default '{}',
   p_quantity integer default 1, p_credit uuid default null, p_event jsonb default '{}')
@@ -57,6 +53,34 @@ begin
       or previous.data->'auto_balance_offer' is distinct from p_row->'data'->'auto_balance_offer') then
     raise exception 'PAYMENT: Resolve the existing checkout before changing its terms.';
   end if;
+  -- Serialize guest association with contact edits. Location-limited operators cannot redirect shared delivery settings.
+  perform id from public.app_records where id=(p_row->>'customer_id')::uuid for share;
+  if previous.kind='customer' and p_actor is not null and (
+    previous.status is distinct from p_row->>'status' or coalesce(previous.data->>'email','') is distinct from coalesce(p_row->'data'->>'email','')
+    or coalesce(previous.data->>'phone','') is distinct from coalesce(p_row->'data'->>'phone','')
+    or coalesce((previous.data->>'sms_consent')::boolean,false) is distinct from coalesce((p_row->'data'->>'sms_consent')::boolean,false)
+    or coalesce((previous.data->>'contact_verified')::boolean,false) is distinct from coalesce((p_row->'data'->>'contact_verified')::boolean,false)
+  ) and exists(select 1 from public.app_profiles profile where profile.id=p_actor and profile.role<>'owner' and profile.location_id is not null
+    and exists(select 1 from public.app_records related where related.customer_id=rid and related.location_id is distinct from profile.location_id)) then
+    raise exception 'STALE: An unrestricted operator must verify delivery details for a guest shared across locations.';
+  end if;
+  if previous.id is not null and (
+    previous.data->>'legacy_guest_review'='true' and (p_row->'data'->>'legacy_guest_review') is distinct from 'true'
+    or (p_row->'data'->>'intake_contact_id')=(p_row->>'customer_id')
+      and (previous.data->'intake_contact_id' is distinct from p_row->'data'->'intake_contact_id'
+        or previous.data->'intake_contact_version' is distinct from p_row->'data'->'intake_contact_version'
+        or previous.data->'intake_phone' is distinct from p_row->'data'->'intake_phone'
+        or previous.data->'intake_email' is distinct from p_row->'data'->'intake_email'
+        or previous.data->'intake_sms_consent' is distinct from p_row->'data'->'intake_sms_consent')) then
+    if p_actor is null or not exists(select 1 from public.app_records contact where contact.id=(p_row->>'customer_id')::uuid
+      and contact.kind='customer' and contact.status='active' and contact.data->>'contact_verified'='true'
+      and contact.version=(p_row->'data'->>'intake_contact_version')::integer
+      and coalesce(contact.data->>'email','')=coalesce(p_row->'data'->>'intake_email','')
+      and coalesce(contact.data->>'phone','')=coalesce(p_row->'data'->>'intake_phone','')
+      and ((p_row->'data'->>'intake_sms_consent') is distinct from 'true' or contact.data->>'sms_consent'='true')) then
+      raise exception 'STALE: Confirm the verified guest before clearing identity review.';
+    end if;
+  end if;
   if p_row->>'kind'='reservation' and p_row->>'status'='checked_in'
     and p_row->'data'->>'waiver_required'='true'
     and (select count(*) from public.app_tour_waivers where reservation_id=rid) < (p_row->'data'->>'quantity')::integer then
@@ -69,7 +93,7 @@ begin
         or previous.data->'waiver_required' is distinct from p_row->'data'->'waiver_required') then
       raise exception 'SCHEDULE: Terms and party size are fixed after a participant signs.';
     end if;
-    if p_event->>'origin'='guest_move' and (previous.status<>'confirmed' or exists (
+    if p_event->>'origin'='guest_move' and (previous.guest_revision is distinct from (p_event->>'guest_revision')::integer or previous.status<>'confirmed' or exists (
       select 1 from public.app_payments where record_id=previous.id and status in ('open','issue')
     )) then
       raise exception 'PAYMENT: Complete the pending payment before moving this booking.';
@@ -190,11 +214,15 @@ begin
       raise exception 'CAPACITY: This coupon has reached its booking limit.';
     end if;
   end if;
-  if previous.kind='reservation' and (previous.parent_id is distinct from (p_row->>'parent_id')::uuid or p_row->>'status'='cancelled') then
+  if previous.kind='reservation' and (previous.parent_id is distinct from (p_row->>'parent_id')::uuid or p_row->>'status'='cancelled'
+    or previous.amount_cents is distinct from coalesce((p_row->>'amount_cents')::integer,0)
+    or coalesce((previous.data->>'booking_deposit')::integer,0) is distinct from coalesce((p_row->'data'->>'booking_deposit')::integer,0)
+    or previous.data->'balance_due_at' is distinct from p_row->'data'->'balance_due_at'
+    or previous.data->'auto_balance_offer' is distinct from p_row->'data'->'auto_balance_offer') then
     if exists(select 1 from public.app_tour_balance_authority where reservation_id=previous.id and state='running') then
       raise exception 'PAYMENT: Finish the automatic balance before moving this booking.';
     end if;
-    update public.app_tour_balance_authority set state='revoked'
+    update public.app_tour_balance_authority set state='revoked',provider_customer=null,provider_method=null
       where reservation_id=previous.id and state in ('ready','awaiting_deposit');
   end if;
   insert into public.app_records (id,kind,title,status,data,customer_id,location_id,parent_id,assignee_id,
