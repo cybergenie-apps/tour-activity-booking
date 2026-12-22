@@ -1,3 +1,4 @@
+import {searchOrigin} from "../lib/public-seo";
 import { contactDelivery } from "../lib/guest-contact";
 import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../lib/twilio";
 import assert from "node:assert/strict";
@@ -35,6 +36,15 @@ test("guest contact delivery respects the request and current verified details",
   assert.equal(contactDelivery({...record,data:{}},contact),null);
   assert.equal(contactDelivery(record,{...contact,id:"other"}),null);
   assert.equal(contactDelivery(record,{...contact,version:2,data:{...contact.data,contact_verified:true}})?.smsConsent,false);
+});
+test("public indexing requires an explicit canonical production origin",()=>{
+  const env={PUBLIC_INDEXING_ENABLED:"true",APP_URL:"https://booking.example.test",VERCEL_ENV:"production",INTEGRATIONS_MODE:"live",NODE_ENV:"production"} as NodeJS.ProcessEnv;
+  assert.equal(searchOrigin(env),"https://booking.example.test");
+  assert.equal(searchOrigin({...env,PUBLIC_INDEXING_ENABLED:"false"}),null);
+  assert.equal(searchOrigin({...env,VERCEL_ENV:"preview"}),null);
+  assert.equal(searchOrigin({...env,INTEGRATIONS_MODE:"demo"}),null);
+  assert.equal(searchOrigin({...env,APP_URL:"http://booking.example.test"}),null);
+  assert.equal(searchOrigin({...env,APP_URL:"https://booking.example.test/portal"}),null);
 });
 test("vertical forms and transitions only reference supported business records", () => {
   const kinds = new Set(app.entities.map(({key})=>key));

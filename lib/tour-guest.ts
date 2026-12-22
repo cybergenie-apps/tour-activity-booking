@@ -1,5 +1,6 @@
 import {guestContact} from "./guest-contact";
 import { z } from "zod";
+import { isPublicDeparture } from "./public-catalog";
 import { admin,must } from "./database";
 import { guestBinding,newToken,publicCatalog,tokenHash } from "./intake";
 import { queueMessage,queueUpdate } from "./messages";
@@ -43,8 +44,7 @@ export async function guestMove(profile:Profile,input:unknown) {
   const {db,booking,activity,departure}=await moveContext(profile,form.id);
   if(form.departure===booking.parent_id) return {status:"moved"};
   const destination=await recordById(db,form.departure);
-  if(destination.kind!=="departure"||destination.status!=="open"||destination.data.public!==true||
-    destination.data.activity!==activity.id||destination.location_id!==departure.location_id) throw new AppError("Choose an available departure on this trip.");
+  if(!isPublicDeparture(destination,activity)||destination.location_id!==departure.location_id) throw new AppError("Choose an available departure on this trip.");
   const prepared=await prepareRecord(db,{id:booking.id,kind:booking.kind,title:booking.title,version:form.version,data:{
     departure:destination.id,meeting:destination.data.meeting||"",location:destination.location_id,
   }},booking);

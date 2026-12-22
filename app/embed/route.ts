@@ -26,13 +26,9 @@ export async function GET(request:Request) {
   const location=must(await db.from("app_records").select("title,data").eq("kind","location").eq("status","active")
     .eq("id",id.data).maybeSingle());
   if (!location) return new Response("This booking widget is unavailable.",{status:404});
-  const [catalog,published]=await Promise.all([
-    publicCatalog(),
-    db.from("app_records").select("id").eq("location_id",id.data).eq("data->>public","true").limit(1000).then(must),
-  ]);
-  const publishedIds=new Set((published as {id:string}[]).map(row=>row.id));
+  const catalog=await publicCatalog(id.data);
   const site=appOrigin();
-  const bookings=definition.intake.flatMap(mode=>(catalog.catalog[mode.key]??[]).filter(offer=>publishedIds.has(offer.id))
+  const bookings=definition.intake.flatMap(mode=>(catalog.catalog[mode.key as keyof typeof catalog.catalog]??[])
     .slice(0,12).map(offer=>({
       title:offer.title,
       date:offer.starts_at ? new Intl.DateTimeFormat("en-US",{dateStyle:"medium",timeStyle:"short",
@@ -45,7 +41,7 @@ export async function GET(request:Request) {
   const content=bookings.length ? bookings.map(booking=>'<li><div><strong>'+html(booking.title)+'</strong><p>'+
       html(booking.date)+'</p></div>'+(booking.available===0 ? "<span>Sold out</span>" :
       '<a href="'+html(booking.href)+'" target="_top">Continue</a>')+'</li>').join("") : "<li>No published times are available yet.</li>";
-  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'+
+  return new Response('<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">'+
     '<title>'+html(location.title)+' booking</title><style>'+
     'body{font:15px/1.45 system-ui,sans-serif;color:#172923;margin:0}main{padding:16px}h1{font-size:21px;margin:0}p{margin:.25rem 0;color:#52665e}'+
     'ul{list-style:none;padding:0}li{display:flex;align-items:center;justify-content:space-between;gap:1rem;border-bottom:1px solid #dce6e1;padding:10px 0}'+
@@ -54,5 +50,5 @@ export async function GET(request:Request) {
     '" target="_top">Open full booking page</a></main></html>',
     {headers:{"Content-Type":"text/html; charset=utf-8","Cache-Control":"no-store",
       "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors "+(origins.join(" ")||"'none'"),
-      "X-Content-Type-Options":"nosniff","Referrer-Policy":"same-origin"}});
+      "X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","X-Robots-Tag":"noindex, nofollow"}});
 }

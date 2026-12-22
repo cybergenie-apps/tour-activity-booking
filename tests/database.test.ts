@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs";
 import { loadEnvFile } from "node:process";
 import { createClient } from "@supabase/supabase-js";
 import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
+import { getPublicTrip,listPublicTrips } from "../lib/tour-discovery";
+import { publicCatalog } from "../lib/public-catalog";
 import { definition } from "../lib/definition";
 import { queueUpcomingTourReminders } from "../lib/tour-reminders";
 import { createPortalLink, newToken, tokenHash, portalAction, portalRecord, submitIntake } from "../lib/intake";
@@ -254,6 +256,43 @@ if(definition.slug==="tour-booking") {
     assert.match((await check(bucket+"other")).error?.message??"",/RATE_LIMIT:/);
   } finally {must(await db.from("app_intake_attempts").delete().eq("offer_id",offer));}
   console.log("✓ Durable requester and departure limits include failed attempts");
+}
+
+if(definition.slug==="tour-booking") {
+  const tripIds=Array.from({length:205},()=>randomUUID());
+  const last=tripIds.at(-1)!,hidden=randomUUID();
+  const departureIds=Array.from({length:252},()=>randomUUID());
+  const optionIds=Array.from({length:402},()=>randomUUID());
+  const destination="Synthetic paged catalogue";
+  try {
+    must(await db.from("app_records").insert([...tripIds.map((id,index)=>({id,kind:"activity",status:"active",
+      title:"Synthetic trip "+String(index).padStart(3,"0"),data:{public:true,destination,type:"Tour"}})),
+      {id:hidden,kind:"activity",status:"active",title:"Synthetic private trip",data:{public:false,destination}}]));
+    for(let offset=0;offset<departureIds.length;offset+=100)must(await db.from("app_records").insert(departureIds.slice(offset,offset+100).map((id,index)=>({
+      id,kind:"departure",status:"open",title:"Synthetic departure "+(offset+index),starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,
+      amount_cents:2500,data:{activity:last,public:true,capacity:4,resources:[],amount:2500}}))));
+    for(let offset=0;offset<optionIds.length;offset+=100)must(await db.from("app_records").insert(optionIds.slice(offset,offset+100).map((id,index)=>({
+      id,kind:"addon",status:"active",title:"Synthetic option "+(offset+index),data:{activity:last,public:true,amount:100},amount_cents:100}))));
+    assert.equal((await getPublicTrip(last))?.departures.length,252);
+    assert.equal(await getPublicTrip(hidden),null);
+    const index=await listPublicTrips({destination,page:9});
+    assert.ok(index.trips.some(row=>row.id===last));
+    assert.equal(index.pages,9);
+    const catalog=await publicCatalog();
+    assert.equal(catalog.catalog.reservation.filter(row=>row.detail.activity===last).length,252);
+    assert.equal(catalog.options.filter(row=>row.activity===last).length,402);
+    assert.ok(!catalog.catalog.enquiry.some(row=>row.id===hidden));
+    const saved=await submitIntake(parse(intakeSchema,{requestId:randomUUID(),mode:"reservation",offer:departureIds.at(-1),
+      name:"Synthetic catalogue guest",email:"catalogue-"+randomUUID()+"@example.test",data:{quantity:1,addons:[optionIds.at(-1)]}}));
+    const booking=await recordById(db,saved.id);
+    assert.equal(booking.parent_id,departureIds.at(-1));
+    must(await db.from("app_records").delete().eq("id",saved.id));
+    must(await db.from("app_records").delete().eq("id",booking.customer_id));
+  }finally {
+    for(const ids of [optionIds,departureIds,[...tripIds,hidden]])for(let offset=0;offset<ids.length;offset+=100)
+      must(await db.from("app_records").delete().in("id",ids.slice(offset,offset+100)));
+  }
+  console.log("✓ Direct and paged published catalogue, departures and options");
 }
 
 const resource = first(must(await db.from("app_records").insert({kind:"resource",title:"Synthetic race room",

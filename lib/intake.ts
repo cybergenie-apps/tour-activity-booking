@@ -1,12 +1,11 @@
 import { z } from "zod";
 import { travelerLines } from "./traveler-pricing";
-import { departureSeats } from "./tour-availability";
 import { autoBalanceView } from "./tour-auto-balance";
 import { tourWaivers,tourWaiverRevision } from "./tour-waivers";
 import { bookingQuestions,validateBookingAnswers } from "./booking-questions";
-import { acceptsTourBooking } from "./booking-window";
+import { isPublicDeparture } from "./public-catalog";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
+import type { Intake, AppRecord, FieldValue, Profile, PortalView, RecordData } from "./model";
 import { availableAtLocation, locationScope, labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
 import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
@@ -29,52 +28,11 @@ export function modeFor(key: string) {
 }
 
 function publicRow(row: AppRecord, mode: Intake) {
-  return row.kind === mode.catalog && ["open","active"].includes(row.status) && row.data.public === true &&
+  return row.kind===mode.catalog && row.status===(mode.catalog==="departure"?"open":"active") && row.data.public===true &&
     (!mode.futureOnly || !!row.starts_at && Date.parse(row.starts_at) > Date.now());
 }
 
-export async function publicCatalog(location?: string | null) {
-  const db = admin();
-  const catalog: Record<string,PublicOffer[]> = {};
-  for (const mode of definition.intake) {
-    if (!mode.catalog) continue;
-    let query = db.from("app_records").select("*").eq("kind",mode.catalog).eq("data->>public","true")
-      .in("status",["open","active"]).order("starts_at",{ascending:true,nullsFirst:false}).limit(250);
-    if (mode.futureOnly) query = query.gt("starts_at",new Date().toISOString());
-    if (mode.catalog === "departure" && location !== undefined) {
-      query = location === null ? query.is("location_id",null) : query.eq("location_id",location);
-    }
-    const rows = must(await query) as AppRecord[];
-    const counts = mode.catalog==="departure" ? await departureSeats(db,rows.map(row=>row.id)) : {};
-    const activityIds = [...new Set(rows.map(row=>stringValue(row.data.activity)).filter(Boolean))];
-    const activities = mode.catalog==="departure" && activityIds.length
-      ? must(await db.from("app_records").select("*").in("id",activityIds)) as AppRecord[] : [];
-    const byActivity = new Map(activities.map(row=>[row.id,row]));
-    const clock = Date.now();
-    const bookableRows = mode.catalog === "departure" ? rows.filter(row => {
-      const activity = byActivity.get(stringValue(row.data.activity));
-      return counts[row.id]!==undefined && !!activity && acceptsTourBooking(activity,row.starts_at,clock);
-    }) : rows;
-    catalog[mode.key] = bookableRows.map((row) => ({
-      id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at,description:stringValue(row.data.description) || null,
-      available:counts[row.id],
-      amount_cents:row.amount_cents,detail:{...Object.fromEntries(
-        [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
-      ),location:row.location_id,pay_later:byActivity.get(stringValue(row.data.activity))?.data.allow_pay_later===true,
-        waitlist_available:byActivity.get(stringValue(row.data.activity))?.data.auto_waitlist===true,
-        booking_question_schema:JSON.stringify(bookingQuestions(byActivity.get(stringValue(row.data.activity))?.data.booking_questions))},
-    }));
-  }
-  const options: {id:string; kind:string; activity:string; title:string; amount:number; location:string|null}[] = [];
-  if (definition.slug === "tour-booking") {
-    const rows = must(await db.from("app_records").select("*").in("kind",["ticket_tier","addon"])
-      .eq("status","active").eq("data->>public","true").limit(400)) as AppRecord[];
-    options.push(...rows.map((row) => ({
-      id:row.id,kind:row.kind,title:row.title,activity:stringValue(row.data.activity),amount:row.amount_cents,location:row.location_id,
-    })));
-  }
-  return {catalog,options};
-}
+export {publicCatalog} from "./public-catalog";
 
 export function guestBinding(row:AppRecord) {
   return {record_id:row.id,customer_id:row.customer_id,guest_revision:row.guest_revision??1};
@@ -167,7 +125,7 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
     if(input.payLater && activity.data.allow_pay_later!==true) throw new AppError("Pay Later is unavailable for this trip.");
     deferPayment=input.payLater;
     allowWaitlist=activity.data.auto_waitlist===true;
-    if (activity.kind!=="activity" || activity.status!=="active" || activity.data.public!==true) throw new AppError("This activity is no longer available.",409,"OFFER");
+    if(!isPublicDeparture(offer,activity))throw new AppError("This departure is no longer available.",409,"OFFER");
     const fields=bookingQuestions(activity.data.booking_questions);
     const schema=JSON.stringify(fields);
     if((fields.length||input.data.booking_question_schema!==undefined)&&input.data.booking_question_schema!==schema)

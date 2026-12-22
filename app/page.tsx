@@ -1,7 +1,13 @@
 import Link from "next/link";
 import { PublicHeader } from "@/components/branding";
 import { Glyph } from "@/components/ui";
+import { publicPageMetadata } from "@/lib/public-seo";
 import { definition } from "@/lib/definition";
+
+export const dynamic="force-dynamic";
+export function generateMetadata() {
+  return publicPageMetadata("/","Tour Booking | Explore tours and rentals",definition.summary);
+}
 
 export default function Home() {
   return <>
