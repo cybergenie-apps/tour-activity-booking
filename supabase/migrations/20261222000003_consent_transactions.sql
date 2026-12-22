@@ -48,7 +48,7 @@ begin
   ) then raise exception 'STALE: This record is outside your assigned authority.'; end if;
   if previous.id is not null and exists(select 1 from public.app_payments where record_id=rid and status in ('open','paid','issue'))
     and (previous.amount_cents is distinct from coalesce((p_row->>'amount_cents')::integer,0)
-      or previous.kind='reservation' and previous.data->'booking_deposit' is distinct from p_row->'data'->'booking_deposit') then
+      or previous.kind='reservation' and coalesce((previous.data->>'booking_deposit')::integer,0) is distinct from coalesce((p_row->'data'->>'booking_deposit')::integer,0)) then
     raise exception 'PAYMENT: Resolve the existing payment before changing the price or deposit.';
   end if;
   if previous.kind='reservation' and exists(select 1 from public.app_payments where record_id=rid and status in ('open','issue'))

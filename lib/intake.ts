@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { travelerLines } from "./traveler-pricing";
 import { departureSeats } from "./tour-availability";
 import { autoBalanceView } from "./tour-auto-balance";
 import { tourWaivers,tourWaiverRevision } from "./tour-waivers";
@@ -8,7 +10,7 @@ import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, R
 import { availableAtLocation, locationScope, labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
 import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
-import { AppError, e164, type IntakeInput } from "./validation";
+import { AppError, e164, parse, uuid, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
 export const tokenHash = (token: string) => createHash("sha256").update(token).digest("hex");
@@ -110,7 +112,30 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
   const db = admin();
   const mode = modeFor(input.mode);
   const entity = entityFor(mode.kind);
+  const fingerprint=createHmac("sha256",linkSecret()).update(input.email).digest("hex");
+  const token=createHmac("sha256",linkSecret()).update(input.requestId+":"+fingerprint).digest("base64url");
+  const prior=must(await db.rpc("app_check_intake_attempt",{p_key:input.requestId,p_bucket:fingerprint,p_offer:input.offer??null}));
+  if(prior) {
+    const saved=await portalRecord(db,token);
+    return {portal:"/portal/"+token,status:saved.status,id:saved.id,replayed:true};
+  }
+  const phone=input.phone?e164(input.phone):"";
+  if(input.phone&&!phone)throw new AppError("Enter a valid phone number with country code.");
+  if(input.smsConsent&&!phone)throw new AppError("Enter a mobile number to receive text updates.");
   const data = Object.fromEntries(Object.entries(input.data).filter(([key]) => mode.fields.includes(key)));
+  const selectedOptions=new Map<string,string>();
+  if(mode.kind==="reservation") {
+    const mix=travelerLines(data.tier_lines);
+    const addons=parse(z.array(uuid).max(30),data.addons??[]).map(id=>id.toLowerCase());
+    if(new Set(addons).size!==addons.length || addons.some(id=>mix.tiers.has(id)))throw new AppError("Select each option once.");
+    const quantity=data.quantity===undefined?mix.count||1:parse(z.union([z.number(),z.string()]).transform(Number).pipe(z.number().int().min(1).max(50)),data.quantity);
+    if(mix.count&&quantity!==mix.count)throw new AppError("The traveler mix must match the total guest count.");
+    data.quantity=quantity;
+    data.tier_lines=[...mix.tiers].map(([id,count])=>id+":"+count);
+    data.addons=addons;
+    for(const id of mix.tiers.keys())selectedOptions.set(id,"ticket_tier");
+    for(const id of addons)selectedOptions.set(id,"addon");
+  }
   let deferPayment=false;
   let allowWaitlist=false;
   let waiverRevision:string|undefined;
@@ -142,7 +167,7 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
     if(input.payLater && activity.data.allow_pay_later!==true) throw new AppError("Pay Later is unavailable for this trip.");
     deferPayment=input.payLater;
     allowWaitlist=activity.data.auto_waitlist===true;
-    if (activity.status !== "active") throw new AppError("This activity is no longer available.",409);
+    if (activity.kind!=="activity" || activity.status!=="active" || activity.data.public!==true) throw new AppError("This activity is no longer available.",409,"OFFER");
     const fields=bookingQuestions(activity.data.booking_questions);
     const schema=JSON.stringify(fields);
     if((fields.length||input.data.booking_question_schema!==undefined)&&input.data.booking_question_schema!==schema)
@@ -157,13 +182,10 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
       }
     }
     if (activity.data.terms) data.guest_notes = [data.guest_notes, activity.data.terms].filter(Boolean).join("\n\n");
-    const tierIds=Array.isArray(data.tier_lines)?data.tier_lines.map(value=>typeof value==="string"?value.split(":")[0]:""):[];
-    const optionIds = [...tierIds,...(Array.isArray(data.addons) ? data.addons : [])]
-      .filter((item): item is string => typeof item === "string" && item.length > 0);
-    for (const id of optionIds) {
-      const item = await recordById(db,id);
-      if (item.status !== "active" || item.data.public !== true || item.data.activity !== activity.id ||
-        !availableAtLocation(item.location_id,offer.location_id)) {
+    if(selectedOptions.size) {
+      const options=must(await db.from("app_records").select("id,kind,status,data,location_id").in("id",[...selectedOptions.keys()])) as AppRecord[];
+      if(options.length!==selectedOptions.size || options.some(item=>item.kind!==selectedOptions.get(item.id)||item.status!=="active"||
+        item.data.public!==true||item.data.activity!==activity.id||!availableAtLocation(item.location_id,offer.location_id))) {
         throw new AppError("A selected ticket or add-on is unavailable.");
       }
     }
@@ -180,7 +202,8 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
     if (!stringValue(data.description)) throw new AppError("Describe the maintenance issue.");
   }
 
-  let status = deferPayment?"confirmed":mode.status;
+  const verified=!!data.customer;
+  let status = deferPayment?(verified?"confirmed":"requested"):mode.status;
   if (mode.pass && input.passToken) {
     const pass = await portalRecord(db,input.passToken);
     if (pass.kind !== "pass" || pass.status !== "active" || !pass.customer_id) throw new AppError("This pass is not active.");
@@ -196,16 +219,12 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
   if (mode.kind === "pass" && offer?.amount_cents === 0) status = "active";
   const rawTitle = input.title || (offer ? (mode.title ?? entity.label) + " · " + offer.title : entity.label + " from " + input.name);
   const title = rawTitle.slice(0,180);
-  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
-  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
-  const phone = input.phone ? e164(input.phone) : "";
-  if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
-  if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
   let replayed=false;
   const run = async (nextStatus: string) => {
     let prepared = await prepareRecord(db,{id:randomUUID(),kind:mode.kind,title,status:nextStatus,data});
     if(mode.kind==="reservation" && !prepared.row.amount_cents && nextStatus==="pending")
-      prepared=await prepareRecord(db,{id:prepared.row.id,kind:mode.kind,title,status:"confirmed",data});
+      prepared=await prepareRecord(db,{id:prepared.row.id,kind:mode.kind,title,status:verified?"confirmed":"requested",data});
+    if(mode.kind==="reservation")prepared.row.data.intake_verified=verified;
     if(waiverRevision) prepared.row.data.waiver_template=waiverRevision;
     if(questions) {
       prepared.row.data.booking_question_schema=questions.schema;

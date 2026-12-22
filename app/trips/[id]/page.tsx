@@ -21,7 +21,7 @@ export default async function TripPage({params}:{params:Promise<{id:string}>}) {
     {trip.itinerary?<section className="panel feed-panel panel-gap"><h2>Itinerary</h2><p className="trip-itinerary">{trip.itinerary}</p></section>:null}
     <section className="panel feed-panel panel-gap"><h2>Upcoming departures</h2>
       {!trip.departures.length?<p className="empty-inline">No dates are open. Ask about this trip below.</p>:null}
-      {trip.departures.map(row=><div key={row.id} className="feed-item">
+      {trip.departures.map(row=><div key={row.id} className="feed-item trip-departure">
         <span><strong>{row.title}</strong><small>{row.starts_at?new Intl.DateTimeFormat("en-US",{dateStyle:"medium",timeStyle:"short",timeZone:String(row.detail.timezone||"America/Los_Angeles")}).format(new Date(row.starts_at)):""}
           {typeof row.available==="number"?" · "+(row.available?row.available+" spots":"Full"):""}</small></span>
         <span>{row.amount_cents?money.format(row.amount_cents/100):null}</span>

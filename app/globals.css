@@ -349,3 +349,13 @@ tbody tr:hover { background:#f8faf8; }
 @media(max-width: 640px) { .trip-filter { grid-template-columns: 1fr; } }
 
 .manifest-signature { display: block; margin-top: .2rem; white-space: nowrap; }
+
+.trip-departure { grid-template-columns:minmax(0,1fr) auto auto; }
+.trip-departure > span:first-child { min-width:0; }
+.trip-departure strong,.trip-departure small { white-space:normal;overflow-wrap:anywhere; }
+.trip-departure .button { justify-self:end; }
+@media(max-width:480px) {
+  .trip-departure { grid-template-columns:1fr auto; }
+  .trip-departure > span:first-child { grid-column:1 / -1; }
+  .trip-departure .button { grid-column:2; }
+}

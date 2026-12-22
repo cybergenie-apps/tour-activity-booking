@@ -27,7 +27,7 @@ begin
   new.guest_revision:=old.guest_revision+1;
   new.version:=greatest(new.version,old.version+1);
   new.updated_at:=now();
-  new.data:=(new.data - array['intake_contact_id','intake_contact_version','intake_name','intake_email','intake_phone','intake_sms_consent'])
+  new.data:=(new.data - array['intake_contact_id','intake_contact_version','intake_name','intake_email','intake_phone','intake_sms_consent','intake_verified'])
     || jsonb_build_object('customer',new.customer_id);
   return new;
 end;

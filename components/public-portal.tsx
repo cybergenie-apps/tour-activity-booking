@@ -136,6 +136,7 @@ export function PublicPortal({token}:{token:string}) {
         {Array.isArray(record.data.traveler_summary) && record.data.traveler_summary.length ?
           <p>{record.data.traveler_summary.join(" · ")}</p>:null}
         {record.signature ? <p className="notice">Accepted by {record.signature}.</p>:null}
+        {record.status==="requested"?<p className="notice">Your request is awaiting operator approval. Your places are reserved once the operator confirms it.</p>:null}
         {record.status === "waitlisted" ? <p className="notice">You’re on the waitlist. The operator can move you into a spot when one opens.</p>:null}
       </article>
       {record.participants?.length && record.waiverRevision && ["pending","confirmed"].includes(record.status)?

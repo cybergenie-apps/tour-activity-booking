@@ -33,7 +33,7 @@ export function TourGuestHome({records,zone,reload}:{records:AppRecord[];zone:st
     {[true,false].map(upcoming=>{
       const title=upcoming?"Upcoming bookings":"Booking history";
       const group=rows.filter(row=>(!!row.starts_at && Date.parse(row.starts_at)>=now &&
-        ["pending","confirmed","waitlisted"].includes(row.status))===upcoming);
+        ["pending","requested","confirmed","waitlisted"].includes(row.status))===upcoming);
       return <section className="panel feed-panel panel-gap" key={title}><h2>{title}</h2>
         {group.map(row=><div className="feed-item" key={row.id}>
           <span><strong>{row.title}</strong><small>{row.starts_at?displayDate(row.starts_at,String(row.data.timezone||zone)):""}

@@ -244,6 +244,18 @@ if(definition.slug==="tour-booking") {
   }
   console.log("✓ Locked price, resource and exact automatic balance consent safeguards");
 }
+if(definition.slug==="tour-booking") {
+  const key=randomUUID(),offer=randomUUID(),bucket="test-"+randomUUID();
+  const check=(label:string,request=randomUUID())=>db.rpc("app_check_intake_attempt",{p_key:request,p_bucket:label,p_offer:offer});
+  try {
+    for(let count=0;count<12;count++)must(await check(bucket,key));
+    assert.match((await check(bucket)).error?.message??"",/RATE_LIMIT:/);
+    for(let count=12;count<60;count++)must(await check(bucket+count));
+    assert.match((await check(bucket+"other")).error?.message??"",/RATE_LIMIT:/);
+  } finally {must(await db.from("app_intake_attempts").delete().eq("offer_id",offer));}
+  console.log("✓ Durable requester and departure limits include failed attempts");
+}
+
 const resource = first(must(await db.from("app_records").insert({kind:"resource",title:"Synthetic race room",
   status:"active",data:{capacity:1}}).select("*").single()) as AppRecord|null);
 const idA = randomUUID();

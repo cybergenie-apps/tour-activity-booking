@@ -454,7 +454,7 @@ testWithGuest("a consented deposit and one signed automatic balance settle exact
   expect(state.data?.data.paid_cents).toBe(state.data?.amount_cents);
 });
 
-testWithGuest("a mixed party uses one coupon redemption and can pay later",async ({page,guest})=>{
+testWithGuest("a mixed party respects availability and verified or approved pay-later bookings",async ({page,guest})=>{
   await signIn(page);
   async function make(kind:string,title:string,data:Record<string,unknown>,status:string) {
     const response=await page.request.post("/api/record",{data:{kind,title,data,status}});
@@ -467,9 +467,30 @@ testWithGuest("a mixed party uses one coupon redemption and can pay later",async
   const adult=await make("ticket_tier","Adult",{activity:tour.id,amount:"40",public:true},"active");
   const youth=await make("ticket_tier","Youth",{activity:tour.id,amount:"22",public:true},"active");
   await make("coupon","One group promotion",{activity:tour.id,code:"ONESALE",percent:10,redemption_cap:1},"active");
+  await guest.route("**/api/public*",route=>route.fulfill({status:503,json:{error:"Temporary synthetic availability error"}}));
+  await guest.goto("/request?offer="+departure.id);
+  await contact(guest,"Avery Tour Group",uniqueEmail("retry"));
+  await expect(guest.getByRole("button",{name:"Retry availability"})).toBeVisible();
+  await guest.unroute("**/api/public*");
+  await guest.getByRole("button",{name:"Retry availability"}).click();
+  await expect(guest.getByLabel("Name",{exact:true})).toHaveValue("Avery Tour Group");
+  await guest.getByLabel(/Adult.*40/).fill("8");
+  await guest.getByLabel(/Youth.*22/).fill("1");
+  await expect(guest.getByLabel("Guests (total)",{exact:true})).toHaveValue("9");
+  await expect(guest.getByRole("button",{name:"Reserve places"})).toBeDisabled();
+  await guest.getByLabel(/Adult.*40/).fill("2");
+  await expect(guest.getByLabel("Guests (total)",{exact:true})).toHaveValue("3");
+  await expect(guest.getByRole("button",{name:"Reserve places"})).toBeEnabled();
   const request=(email:string)=>guest.request.post("/api/intake",{data:{mode:"reservation",requestId:randomUUID(),offer:departure.id,
     name:"Avery Tour Group",email,payLater:true,data:{tier_lines:[adult.id+":2",youth.id+":1"],coupon:"ONESALE"}}});
-  const attempts=await Promise.all([1,2].map(()=>request(uniqueEmail("group"))));
+  const anonymous=await request(uniqueEmail("group-request"));
+  expect(anonymous.ok(),await anonymous.text()).toBeTruthy();
+  expect((await anonymous.json()).status).toBe("requested");
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  expect(must(await db.from("app_allocations").select("record_id").eq("resource_id",departure.id))).toEqual([]);
+  await signIn(guest,fixture.guestEmail);
+  const attempts=await Promise.all([1,2].map(()=>request(fixture.guestEmail)));
   expect(attempts.map(response=>response.ok()).sort()).toEqual([false,true]);
   const accepted=await attempts.find(response=>response.ok())!.json();
   expect(accepted.status).toBe("confirmed");
@@ -621,10 +642,18 @@ testWithGuest("trip questions are validated, retained privately, and the guest c
   await contact(guest,name,email);
   await guest.getByRole("combobox",{name:"Departure pickup"}).selectOption("Pier B");
   await guest.getByRole("textbox",{name:"Group notes"}).fill("Arriving by ferry.");
-  await guest.getByRole("checkbox",{name:"Pay later",exact:true}).check();
+  await guest.getByRole("checkbox",{name:/^Pay later/}).check();
   await guest.getByRole("group",{name:"Trip questions"}).scrollIntoViewIfNeeded();
   await guest.screenshot({path:"artifacts/trip-booking-questions.png",animations:"disabled",fullPage:true});
   await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
+  await expect(guest).toHaveURL(/\/portal\//);
+  await expect(guest.getByText(/awaiting operator approval/)).toBeVisible();
+  const requestToken=new URL(guest.url()).pathname.split("/").at(-1)!;
+  const pending=await (await guest.request.get("/api/portal?token="+requestToken)).json();
+  const detail=(await (await page.request.get("/api/workspace")).json()).records.find((row:AppRecord)=>row.id===pending.id) as AppRecord;
+  expect(detail.status).toBe("requested");
+  await put({id:detail.id,kind:detail.kind,title:detail.title,version:detail.version,status:"confirmed"});
+  await guest.reload();
   const calendar=guest.getByRole("button",{name:"Download calendar event",exact:true});
   await expect(calendar).toBeVisible();
   const [download]=await Promise.all([guest.waitForEvent("download"),calendar.click()]);

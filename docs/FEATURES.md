@@ -34,7 +34,7 @@ Self-hostable booking for tours, activities, and rentals. Start with the synthet
 
 ## Live departure availability
 
-The public booking form shows remaining spots for each departure. The number accounts for the departure limit, overlapping shared equipment and guide allocations, and checkout holds that have yet to expire. Sold-out departures remain visible so guests can compare dates, with selection disabled.
+The public booking form shows remaining spots for each departure. The number accounts for the departure limit, overlapping shared equipment and guide allocations, and checkout holds that have yet to expire. Sold-out departures remain visible so guests can compare dates. Guests can explicitly join the waitlist when enabled. Public intake uses bounded option lists and durable attempt limits of 12 per requester in 15 minutes, 60 per offer in five minutes and 240 per installation in five minutes. Successful retries reopen the same current booking.
 
 The guest count respects the selected departure’s remaining spots. When availability changes between loading the form and sending the request, the app checks capacity again as it creates the hold and refreshes the choices after a capacity error. Unpaid holds free their allocation when their hold expires.
 
@@ -117,7 +117,7 @@ The guest can book at the departure’s base price or enter counts across publis
 
 Mark an activity as published and enter a destination, itinerary and accessible photo descriptions. Guests can filter **Explore trips**, see open departures and ask about an individual trip. The operator can reply and convert an enquiry into a reservation from **Trip enquiries**.
 
-Configure fixed or percentage deposits on an activity and specify when the balance is due. If enabled, guests can choose **Pay later** and reserve capacity while the booking remains unpaid. Use the booking’s balance payment link or record an offline tender at the desk. An operator can enable automatic card reuse and offer it during deposit checkout. The guest must agree to the amount cap and charge date. The booking link includes an option to turn the charge off before it starts.
+Configure fixed or percentage deposits on an activity and specify when the balance is due. If enabled, guests can choose **Pay later**. A verified linked guest can reserve capacity while the booking remains unpaid. Other unpaid or free public requests await an operator’s approval before claiming capacity. Use the booking’s balance payment link or record an offline tender at the desk. An operator can enable automatic card reuse and offer it during deposit checkout. The guest must agree to the amount cap and charge date. The booking link includes an option to turn the charge off before it starts.
 
 Guests can book multiple traveler types in one party. The booking link records each participant’s waiver separately, including the participant, signer and terms revision. Required signatures are checked at check-in. The manifest shows waiver completion for each party.
 

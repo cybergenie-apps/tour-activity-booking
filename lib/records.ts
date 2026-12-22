@@ -246,7 +246,7 @@ export async function prepareRecord(
   }
   if (previous?.status !== status && ["closed","completed","complete"].includes(status)) data.completed_at = new Date().toISOString();
 
-  if (entity.key==="reservation" && occurrence && (!previous || previous.parent_id!==occurrence.id || previous.status==="waitlisted")) {
+  if (entity.key==="reservation" && occurrence && (!previous || previous.parent_id!==occurrence.id || ["requested","waitlisted"].includes(previous.status))) {
     const activity = await recordById(db,stringValue(occurrence.data.activity));
     if (!acceptsTourBooking(activity,occurrence.starts_at,Date.now())) {
       throw new AppError("The booking window is closed for this departure.",409,"SCHEDULE");
@@ -279,10 +279,10 @@ export async function prepareRecord(
     throw new AppError("Choose a technician or team member to schedule this job.");
   }
   if (reserves && occurrence && occurrence.status !== "open" &&
-    (!previous || previous.parent_id !== occurrence.id || closedStates.has(previous.status) || previous.status === "waitlisted")) {
+    (!previous || previous.parent_id !== occurrence.id || closedStates.has(previous.status) || ["requested","waitlisted"].includes(previous.status))) {
     throw new AppError("This session or departure is closed to new bookings.");
   }
-  if (reserves && occurrence && (!previous || previous.status === "waitlisted") && start && Date.parse(start) <= Date.now()) {
+  if (reserves && occurrence && (!previous || ["requested","waitlisted"].includes(previous.status)) && start && Date.parse(start) <= Date.now()) {
     throw new AppError("Choose a future time.");
   }
   if (entity.key === "event" && resources.length) {

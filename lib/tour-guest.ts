@@ -2,7 +2,7 @@ import {guestContact} from "./guest-contact";
 import { z } from "zod";
 import { admin,must } from "./database";
 import { guestBinding,newToken,publicCatalog,tokenHash } from "./intake";
-import { queueMessage } from "./messages";
+import { queueMessage,queueUpdate } from "./messages";
 import { numberValue,stringValue,type AppRecord,type Profile } from "./model";
 import { assertReader,prepareRecord,recordById,writePrepared } from "./records";
 import { AppError,parse,uuid } from "./validation";
@@ -71,9 +71,11 @@ export async function processTourWaitlist() {
     const activity=await recordById(db,stringValue(departure.data.activity));
     if(departure.status!=="open"||activity.data.auto_waitlist!==true) continue;
     try {
-      const status=row.amount_cents?"pending":"confirmed";
+      const customer=row.customer_id?await recordById(db,row.customer_id):null;
+      const status=row.amount_cents?"pending":row.data.intake_verified===true&&row.data.intake_contact_id===row.customer_id||customer?.data.contact_verified===true?"confirmed":"requested";
       const prepared=await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,status},row);
       const saved=await writePrepared(db,prepared,undefined,{origin:"waitlist_offer"});
+      if(status==="requested") {await queueUpdate(saved,"operator-review");continue;}
       if(saved.customer_id && saved.starts_at) {
         const contact=await guestContact(db,saved);
         if(contact?.email) await queueMessage(saved,{
