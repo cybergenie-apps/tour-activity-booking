@@ -11,6 +11,10 @@ const config: NextConfig = {
           { key: "Referrer-Policy", value: "no-referrer" },
         ],
       },
+      {
+        source:"/:path((?!embed(?:/|$)).*)",
+        headers:[{key:"Content-Security-Policy",value:"frame-ancestors 'none'"},{key:"X-Frame-Options",value:"DENY"}],
+      },
       ...["/request","/sign-in","/workspace/:path*","/portal/:path*","/auth/:path*","/api/:path*","/embed"].map(source=>({
         source,headers:[{key:"X-Robots-Tag",value:"noindex, nofollow"}],
       })),

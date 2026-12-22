@@ -357,6 +357,26 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
   throw new Error("Unknown application workflow");
 });
 
+test("regular pages and the widget enforce their respective framing policies",async ({page})=>{
+  const {admin,must}=await import("../../lib/database");
+  const db=admin();
+  const site=must(await db.from("app_records").select("data").eq("id",fixture.ids.site).single())!;
+  const origin="https://approved-widget.example.test";
+  try {
+    must(await db.from("app_records").update({data:{...site.data,embed_origins:origin}}).eq("id",fixture.ids.site));
+    for(const path of ["/","/trips","/sign-in","/request"]) {
+      const response=await page.request.get(path);
+      expect(response.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
+      expect(response.headers()["x-frame-options"]).toBe("DENY");
+    }
+    const widget=await page.request.get("/embed?location="+fixture.ids.site);
+    expect(widget.ok()).toBeTruthy();
+    expect(widget.headers()["content-security-policy"]).toContain("frame-ancestors "+origin);
+    expect(widget.headers()["x-frame-options"]).toBeUndefined();
+    expect(widget.headers()["x-robots-tag"]).toContain("noindex");
+  }finally{must(await db.from("app_records").update({data:site.data}).eq("id",fixture.ids.site));}
+});
+
 test("signed webhook boundary and local outbox reject unauthorized calls",async ({page}) => {
   const badPayment = await page.request.post("/api/webhooks/stripe",{data:{id:"fixture"}});
   expect(badPayment.status()).toBe(400);
