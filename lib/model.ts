@@ -31,6 +31,8 @@ export type AppRecord = {
   created_at: string;
   updated_at: string;
 };
+export type ReferenceRecord = Pick<AppRecord,"id"|"kind"|"title"|"status"|"amount_cents">;
+export const sharedConfigKinds = ["activity","resource","waiver","ticket_tier","addon"] as const;
 
 export type RecordDraft = {
   id?: string;
@@ -226,6 +228,14 @@ export function isOperator(profile: Profile) {
   return operatorRoles.has(profile.role);
 }
 
+export function locationScope(profile: Profile) {
+  return profile.role === "owner" ? null : profile.location_id;
+}
+
+export function availableAtLocation(scope: string | null, location: string | null) {
+  return scope === null || scope === location;
+}
+
 export function stringValue(input: unknown) {
   return typeof input === "string" ? input : "";
 }
@@ -246,8 +256,9 @@ export function allowedStates(entity: Entity, status: string): readonly string[]
 }
 
 export function canView(profile: Profile, record: AppRecord) {
-  if (profile.role === "owner" || profile.role === "manager") return true;
-  if (profile.role === "staff") return !profile.location_id || profile.location_id === record.location_id;
+  const scope = locationScope(profile);
+  if (scope && scope !== (record.kind === "location" ? record.id : record.location_id)) return false;
+  if (isOperator(profile)) return true;
   if (profile.role === "vendor") return record.assignee_id === profile.id;
   return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
 }

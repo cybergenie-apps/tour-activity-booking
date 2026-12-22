@@ -7,7 +7,7 @@ import { localInput } from "../../lib/validation";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
   ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
-  otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
+  otherEmail:string;managerEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
 const dialog = (page:Page) => page.getByRole("dialog");
@@ -109,6 +109,64 @@ test("basic CSV preview, repeatable imports, and export through operator API",as
   const result = await page.request.get("/api/export?kind=customer");
   expect(result.ok()).toBeTruthy();
   expect(await result.text()).toContain("Import QA Contact");
+});
+
+test("a manager with an assigned location works within that location",async ({page})=>{
+  await signIn(page,fixture.managerEmail);
+  const workspace=await page.request.get("/api/workspace");
+  expect(workspace.ok()).toBeTruthy();
+  const {records}=await workspace.json() as {records:AppRecord[]};
+  expect(records.some(row=>row.id===fixture.ids.site)).toBeTruthy();
+  expect(records.every(row=>row.id===fixture.ids.site||row.location_id===fixture.ids.site)).toBeTruthy();
+  expect((await page.request.get("/api/record?id="+fixture.ids.remoteBooking)).status()).toBe(404);
+  expect((await page.request.get("/api/tour/report-record?id="+fixture.ids.remote)).status()).toBe(404);
+  const csv=await page.request.get("/api/export?kind=location");
+  expect(csv.ok()).toBeTruthy();
+  expect(await csv.text()).not.toContain("North location");
+  const dates="from=2026-12-01&through=2026-12-31";
+  expect((await page.request.get("/api/business-report?"+dates+"&location="+fixture.ids.site)).ok()).toBeTruthy();
+  expect((await page.request.get("/api/business-report?"+dates+"&location="+fixture.ids.remote)).status()).toBe(403);
+  expect((await page.request.post("/api/record",{data:{id:fixture.ids.remote,kind:"location",title:"Remote edit",version:1}})).status()).toBe(404);
+  expect((await page.request.post("/api/team",{data:{name:"Synthetic staff",email:uniqueEmail("team"),role:"staff",location:fixture.ids.remote}})).status()).toBe(403);
+  expect((await page.request.post("/api/record",{data:{kind:"schedule_rule",title:"Installation schedule",status:"active",data:{source:fixture.ids.sharedGlobal}}})).status()).toBe(403);
+  expect((await page.request.post("/api/payments/offline",{data:{id:fixture.ids.remoteBooking,request:randomUUID(),amount:"1",tender:"cash",received:"2026-12-01",reference:"Demo"}})).status()).toBe(404);
+  const localReceipt=await page.request.post("/api/payments/offline",{data:{id:fixture.ids.sharedBooking,request:randomUUID(),amount:"1",tender:"cash",received:"2026-12-01",reference:"Demo"}});
+  expect(localReceipt.ok(),await localReceipt.text()).toBeTruthy();
+  const saved=await page.request.post("/api/record",{data:{kind:"resource",title:"Local test equipment",data:{capacity:2,type:"Equipment"}}});
+  expect(saved.status(),await saved.text()).toBe(201);
+  expect((await saved.json() as AppRecord).location_id).toBe(fixture.ids.site);
+  await signIn(page);
+  const started=await page.request.post("/api/payments/start",{data:{id:fixture.ids.remoteBooking,purpose:"booking"}});
+  expect(started.ok(),await started.text()).toBeTruthy();
+  const {payment}=await started.json();
+  expect((await page.request.post("/api/payments/demo",{data:{id:fixture.ids.remoteBooking,payment}})).ok()).toBeTruthy();
+  await signIn(page,fixture.managerEmail);
+  expect((await page.request.post("/api/payments/refund",{data:{id:fixture.ids.remoteBooking,payment}})).status()).toBe(404);
+  await signIn(page);
+  const remote=await (await page.request.get("/api/record?id="+fixture.ids.remoteBooking)).json();
+  expect(remote.payments.find((row:{id:string})=>row.id===payment).refunded).toBe(0);
+});
+
+test("guest move options and shared activity prices follow the departure location",async ({page})=>{
+  await signIn(page,fixture.managerEmail);
+  const tier=await page.request.post("/api/record",{data:{kind:"ticket_tier",title:"Local excursion tier",status:"active",
+    data:{activity:fixture.ids.sharedActivity,amount:"15",public:true}}});
+  expect(tier.ok(),await tier.text()).toBeTruthy();
+  const option=await tier.json() as AppRecord;
+  await signIn(page,fixture.guestEmail);
+  const result=await page.request.get("/api/tour/guest/move?id="+fixture.ids.sharedBooking);
+  expect(result.ok(),await result.text()).toBeTruthy();
+  const options=await result.json() as {id:string}[];
+  expect(options.map(row=>row.id)).toContain(fixture.ids.sharedLocalNext);
+  expect(options.map(row=>row.id)).not.toContain(fixture.ids.sharedRemote);
+  await page.goto("/request?offer="+fixture.ids.sharedRemote);
+  await expect(page.getByRole("radio",{name:/Shared excursion north/})).toBeChecked();
+  await expect(page.getByLabel(/Local excursion tier/)).toHaveCount(0);
+  const denied=await page.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"reservation",offer:fixture.ids.sharedRemote,
+    name:"Sample guest",email:uniqueEmail("tier"),data:{quantity:1,tier_lines:[option.id+":1"]}}});
+  expect(denied.status()).toBe(400);
+  await page.goto("/request?offer="+fixture.ids.sharedLocalNext);
+  await expect(page.getByLabel(/Local excursion tier/)).toBeVisible();
 });
 
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {

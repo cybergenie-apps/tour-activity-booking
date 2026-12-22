@@ -15,6 +15,7 @@ const vendorEmail = "vendor@example.test";
 const guestEmail = "member@example.test";
 const otherEmail = "other-member@example.test";
 const scopedEmail = "staff@example.test";
+const managerEmail = "manager@example.test";
 const when = (days:number,hours=17) => {
   const day = new Date();
   day.setUTCDate(day.getUTCDate()+days);
@@ -57,6 +58,7 @@ const other = await add("other","customer","Rowan Ellis","active",{email:otherEm
 const owner = await login(ownerEmail,"Riley Chen","owner");
 const vendor = await login(vendorEmail,"Sam Rivera","vendor");
 const staff = await login(scopedEmail,"Alex Porter","staff",undefined,site.id);
+const manager = await login(managerEmail,"Jordan Manager","manager",undefined,site.id);
 const memberUser = await login(guestEmail,"Avery Morgan","customer",member.id);
 const otherUser = await login(otherEmail,"Rowan Ellis","customer",other.id);
 const base = {customer:member.id,location:site.id};
@@ -116,6 +118,14 @@ if (definition.slug === "tour-booking") {
   await add("addon","addon","Dry bag","active",{activity:activity.id,amount:"5",public:true});
   await add("coupon","coupon","Local friends","active",{code:"LOCAL10",activity:activity.id,percent:10});
   await add("otherRecord","reservation","Other guest booking","pending",{customer:other.id,location:site.id,departure:ids.primary,quantity:1});
+  const shared=await add("sharedActivity","activity","Shared harbor excursion","active",{type:"Tour",amount:"30",public:true,allow_guest_moves:true});
+  const sharedOffer={activity:shared.id,capacity:5,amount:"30",public:true};
+  await add("sharedLocal","departure","Shared excursion local","open",{...sharedOffer,location:site.id,starts_at:when(14),ends_at:when(14,19)});
+  await add("sharedLocalNext","departure","Shared excursion later","open",{...sharedOffer,location:site.id,starts_at:when(15),ends_at:when(15,19)});
+  await add("sharedRemote","departure","Shared excursion north","open",{...sharedOffer,location:remote.id,starts_at:when(16),ends_at:when(16,19)});
+  await add("sharedGlobal","departure","Shared excursion installation","open",{...sharedOffer,starts_at:when(17),ends_at:when(17,19)});
+  await add("sharedBooking","reservation","Local excursion booking","confirmed",{...base,departure:ids.sharedLocal,quantity:1});
+  await add("remoteBooking","reservation","North excursion booking","pending",{customer:other.id,location:remote.id,departure:ids.sharedRemote,quantity:1});
 }
 if (definition.slug === "studio-booking") {
   const room = await add("room","room","South Studio","active",{location:site.id,capacity:1,guest_capacity:12});
@@ -130,6 +140,6 @@ if (definition.slug === "studio-booking") {
   await add("otherRecord","enrollment","Existing Evening Flow enrollment","reserved",{customer:other.id,location:site.id,session:ids.offer,amount:"0"});
 }
 mkdirSync("artifacts",{recursive:true});
-writeFileSync("artifacts/demo.json", JSON.stringify({ids,owner,vendor,staff,memberUser,otherUser,ownerEmail,vendorEmail,scopedEmail,
+writeFileSync("artifacts/demo.json", JSON.stringify({ids,owner,vendor,staff,manager,memberUser,otherUser,ownerEmail,vendorEmail,scopedEmail,managerEmail,
   guestEmail,otherEmail,password,unusedAt:when(12),unusedEnd:when(12,20)},null,2)+"\n");
-console.log("Seeded " + definition.title + " with " + Object.keys(ids).length + " synthetic records and five local accounts.");
+console.log("Seeded " + definition.title + " with " + Object.keys(ids).length + " synthetic records and six local accounts.");

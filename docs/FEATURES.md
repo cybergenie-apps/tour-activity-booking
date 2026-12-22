@@ -81,6 +81,7 @@ A departure that fills up remains visible beside other dates with available spot
 ## Shared features
 
 - Private staff workspace, date and location controls, scoped access, responsive forms, and a printable view where an operational document is useful.
+  Owners have installation-wide access. Managers and staff can be assigned to one location or to all locations. Vendors also need a record assignment. A location-scoped manager can invite users at that location. Guest email templates prefer the booking's location and use a global template as a fallback.
 - Public request and customer pages use access scoped to the current record. Operator staff can share an expiring link. Use the Activity tab for updates and attachments, and Customer tools for payments or queued messages where applicable.
 - CSV export for each record type, CSV preview and import, and repeatable imports using an optional `import_key`. Imports are limited to 100 rows per batch and save valid rows independently.
 - Operational reporting summarizes the most recent 1,000 records visible to the current workspace. Full CSV export per record type supports up to 10,000 records. Payments are in USD with operator-entered fees and taxes.

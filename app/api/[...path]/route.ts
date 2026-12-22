@@ -16,7 +16,7 @@ import { isOperator,paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
-import { assertOperator, assertReader, defaultZone, listWorkspace, recordById, saveRecord, visibleRecord } from "@/lib/records";
+import { assertOperator, assertReader, defaultZone, listWorkspace, recordById, saveRecord, sharedReferences, visibleRecord } from "@/lib/records";
 import { AppError, draftSchema, intakeSchema, parse, uuid } from "@/lib/validation";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +40,7 @@ async function handleGet(request:Request, path:string[]) {
       const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
       const seats=isOperator(profile)?await departureSeats(admin(),records.filter(row=>row.kind==="departure"&&row.status==="open")
         .map(row=>row.id)):{};
-      return appResponse({profile,records,team,seats,zone:defaultZone,mode:integrationsMode()});
+      return appResponse({profile,records,team,seats,shared:await sharedReferences(profile,records),zone:defaultZone,mode:integrationsMode()});
     }
     case "tour/guest/move": return appResponse(await guestMoveChoices(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));

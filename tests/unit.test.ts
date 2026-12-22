@@ -2,12 +2,27 @@ import { prepareTwilioSms, submitTwilioSms, twilioInboundMessageTime } from "../
 import assert from "node:assert/strict";
 import test from "node:test";
 import { definition } from "../lib/definition";
-import type { AppDefinition, Entity } from "../lib/model";
+import { canView, type AppDefinition, type AppRecord, type Entity, type Profile } from "../lib/model";
 import { allowedPayments } from "../lib/payment-rules";
 import { csvCell, readCsv } from "../lib/csv";
 import { e164, localInput, moneyCents, normalizeDraft, toInstant, totalAmount } from "../lib/validation";
 
 const app:AppDefinition = definition;
+test("assigned locations constrain manager and vendor record access", () => {
+  const profile:Profile = {id:"operator",name:"Operator",role:"manager",location_id:"north",customer_id:null,active:true};
+  const row:AppRecord = {id:"booking",kind:"reservation",title:"Booking",status:"confirmed",data:{},
+    location_id:"north",customer_id:null,assignee_id:profile.id,parent_id:null,starts_at:null,ends_at:null,
+    hold_until:null,amount_cents:0,version:1,created_at:"",updated_at:""};
+  const remote = {...row,location_id:"south"};
+  assert.equal(canView(profile,row),true);
+  assert.equal(canView(profile,remote),false);
+  assert.equal(canView(profile,{...row,kind:"location",id:"north",location_id:null}),true);
+  assert.equal(canView({...profile,role:"owner"},remote),true);
+  assert.equal(canView({...profile,location_id:null},remote),true);
+  assert.equal(canView({...profile,role:"vendor"},row),true);
+  assert.equal(canView({...profile,role:"vendor"},remote),false);
+  assert.equal(canView({...profile,role:"vendor"},{...row,assignee_id:null}),false);
+});
 test("vertical forms and transitions only reference supported business records", () => {
   const kinds = new Set(app.entities.map(({key})=>key));
   assert.equal(kinds.size,app.entities.length);

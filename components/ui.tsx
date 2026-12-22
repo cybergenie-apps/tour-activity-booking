@@ -1,6 +1,6 @@
 "use client";
 
-import type { Field, AppRecord, Profile, LineItem } from "@/lib/model";
+import type { Field, ReferenceRecord, Profile, LineItem } from "@/lib/model";
 import { centsInput, localInput } from "@/lib/validation";
 import { labelFor, numberValue, valueArray } from "@/lib/model";
 import {
@@ -76,7 +76,7 @@ type FieldProps = {
   field:Field;
   value:unknown;
   change:(value:unknown)=>void;
-  records?:AppRecord[];
+  records?:ReferenceRecord[];
   people?:Profile[];
   choices?:Choice[];
   timezone:string;

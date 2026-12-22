@@ -5,12 +5,13 @@ import { loadEnvFile } from "node:process";
 import { createClient } from "@supabase/supabase-js";
 import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
 import { definition } from "../lib/definition";
+import { queueUpcomingTourReminders } from "../lib/tour-reminders";
 import type { AppRecord, Charge } from "../lib/model";
 
 loadEnvFile(".env.local");
 assert.equal(integrationsMode(),"demo","Tests require a loopback database with synthetic data.");
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;password:string;
+  ids:Record<string,string>;ownerEmail:string;guestEmail:string;scopedEmail:string;managerEmail:string;manager:string;password:string;
   unusedAt:string;unusedEnd:string;
 };
 const db = admin();
@@ -18,16 +19,55 @@ const url = publicConfig();
 const newClient = () => createClient(url.url,url.key,{auth:{persistSession:false,autoRefreshToken:false}});
 const guest = newClient();
 const staff = newClient();
+const manager = newClient();
 const anon = newClient();
 const auth = await guest.auth.signInWithPassword({email:fixture.guestEmail,password:fixture.password});
 assert.equal(auth.error,null,"A synthetic customer can use Supabase Auth.");
 assert.equal((await staff.auth.signInWithPassword({email:fixture.scopedEmail,password:fixture.password})).error,null);
+assert.equal((await manager.auth.signInWithPassword({email:fixture.managerEmail,password:fixture.password})).error,null);
 assert.deepEqual(must(await guest.from("app_records").select("id")),[],"Customers use the filtered API, not raw sensitive records.");
 assert.deepEqual(must(await staff.from("app_records").select("id").eq("id",fixture.ids.remote)),[]);
+assert.deepEqual(must(await manager.from("app_records").select("id").eq("id",fixture.ids.remote)),[]);
+assert.deepEqual(must(await manager.from("app_records").select("id").eq("id",fixture.ids.site)),[{id:fixture.ids.site}]);
+assert.deepEqual(must(await manager.from("app_records").select("id").eq("id",fixture.ids.primary)),[{id:fixture.ids.primary}]);
+if(definition.slug==="tour-booking") {
+  assert.deepEqual(must(await manager.from("app_records").select("id").eq("id",fixture.ids.remoteBooking)),[]);
+  const deniedKey=randomUUID();
+  const denied=await db.rpc("app_record_offline_payment",{p_actor:fixture.manager,p_record:fixture.ids.remoteBooking,
+    p_key:deniedKey,p_amount:100,p_tender:"cash",p_note:"Synthetic test",p_received:new Date().toISOString(),p_purpose:"booking",p_target:"confirmed"});
+  assert.ok(denied.error,"A manager needs authority over the booking location to post a receipt.");
+  assert.deepEqual(must(await db.from("app_payments").select("id").eq("id",deniedKey)),[]);
+}
 assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers cannot read application records.");
 const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
+
+if (definition.slug === "tour-booking") {
+  const activity=randomUUID(), templateA=randomUUID(), templateGlobal=randomUUID();
+  const departures=[randomUUID(),randomUUID()], bookings=[randomUUID(),randomUUID()];
+  const sites=[fixture.ids.site,fixture.ids.remote];
+  await db.from("app_records").insert({id:activity,kind:"activity",title:"Shared test activity",status:"active",data:{send_booking_notices:true}}).then(must);
+  try {
+    must(await db.from("app_records").insert([
+      {id:templateA,kind:"tour_template",title:"Location notice",status:"published",location_id:sites[0],data:{activity,purpose:"Confirmation",subject:"Local confirmation",body:"Local notice"}},
+      {id:templateGlobal,kind:"tour_template",title:"Global notice",status:"published",data:{activity,purpose:"Confirmation",subject:"Global confirmation",body:"Global notice"}},
+      ...departures.map((id,index)=>({id,kind:"departure",title:"Shared test departure",status:"open",location_id:sites[index],data:{activity},starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd})),
+    ]));
+    must(await db.from("app_records").insert(bookings.map((id,index)=>({id,kind:"reservation",title:"Shared test booking",status:"confirmed",
+      location_id:sites[index],customer_id:fixture.ids.member,parent_id:departures[index],starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd}))));
+    await queueUpcomingTourReminders();
+    const notices=must(await db.from("app_messages").select("record_id,subject").in("record_id",bookings)) ?? [];
+    assert.equal(notices.find(row=>row.record_id===bookings[0])?.subject,"Local confirmation");
+    assert.equal(notices.find(row=>row.record_id===bookings[1])?.subject,"Global confirmation");
+  } finally {
+    must(await db.from("app_messages").delete().in("record_id",bookings));
+    must(await db.from("app_portal_links").delete().in("record_id",bookings));
+    must(await db.from("app_records").delete().in("id",bookings));
+    must(await db.from("app_records").delete().in("id",[...departures,templateA,templateGlobal,activity]));
+  }
+  console.log("✓ Reminder templates follow the booking location and global fallback");
+}
 
 {
   const phone = "+14155550116";

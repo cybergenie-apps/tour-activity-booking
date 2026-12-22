@@ -1,5 +1,5 @@
 import { admin,must } from "./database";
-import { stringValue,type Profile } from "./model";
+import { locationScope,stringValue,type Profile } from "./model";
 import { assertOperator,assertReader,defaultZone,recordById } from "./records";
 import { z } from "zod";
 import { AppError,parse,toInstant,uuid } from "./validation";
@@ -19,7 +19,9 @@ export async function businessReport(profile:Profile,query:URLSearchParams) {
     bucket:z.enum(["day","month"]).default("day")}),Object.fromEntries(query));
   if(params.through<params.from || Date.parse(params.through)-Date.parse(params.from)>366*86400000)
     throw new AppError("Choose a range of up to 367 calendar days.");
-  const scope=profile.role==="staff" && profile.location_id ? profile.location_id : params.location;
+  const assigned=locationScope(profile);
+  if(assigned && params.location && params.location!==assigned) throw new AppError("Choose your assigned location.",403,"ACCESS");
+  const scope=assigned ?? params.location;
   const db=admin();
   let zone=defaultZone;
   if(scope) {

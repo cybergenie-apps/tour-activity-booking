@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { TourTemplatePreview } from "./tour-template-preview";
-import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
+import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft, ReferenceRecord } from "@/lib/model";
 import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
 import { OfflineReceipts } from "./offline-receipts";
@@ -13,7 +13,7 @@ import {
 } from "./ui";
 
 type Props = {
-  entity:Entity;record?:AppRecord;initial?:RecordDraft;records:AppRecord[];people:Profile[];profile:Profile;zone:string;mode:string;
+  entity:Entity;record?:AppRecord;initial?:RecordDraft;records:AppRecord[];shared:ReferenceRecord[];people:Profile[];profile:Profile;zone:string;mode:string;
   onClose:()=>void;onSave:(row:AppRecord)=>Promise<void>;onConvert:(row:AppRecord,action:Conversion)=>void;
   onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
@@ -28,7 +28,7 @@ function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
 import { EmbedSettings } from "./embed-settings";
 import { savedBookingAnswers } from "@/lib/booking-questions";
 
-export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
+export function RecordEditor({entity,record,initial,records,shared,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [tab,setTab] = useState("details");
   const [openedAt]=useState(()=>Date.now());
@@ -184,7 +184,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
               {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
             {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
-              field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
+              field={field} timezone={timeZone} value={data[field.key]} records={[...records,...shared]} people={people}
               change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>

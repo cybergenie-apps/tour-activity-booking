@@ -2,8 +2,8 @@
 
 import { useState, type FormEvent } from "react";
 import { definition } from "@/lib/definition";
-import type { AppDefinition, AppRecord, Profile } from "@/lib/model";
-import { closedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
+import type { AppDefinition, AppRecord, Profile, ReferenceRecord } from "@/lib/model";
+import { closedStates, isOperator, labelFor, locationScope, numberValue, stringValue } from "@/lib/model";
 import { displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
 
 const app:AppDefinition = definition;
@@ -153,11 +153,13 @@ export function Reports({records,zone}:{records:AppRecord[];zone:string}) {
   </>;
 }
 
-export function Team({team,records,profile,mode,refresh}:{team:Profile[];records:AppRecord[];profile:Profile;mode:string;refresh:()=>Promise<unknown>}) {
+export function Team({team,records,profile,mode,refresh}:{team:Profile[];records:ReferenceRecord[];profile:Profile;mode:string;refresh:()=>Promise<unknown>}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [sent,setSent] = useState(false);
   const [role,setRole] = useState("staff");
+  const scope=locationScope(profile);
+  const locations=records.filter(row=>row.kind==="location");
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();setBusy(true);setError("");setSent(false);
     const form = new FormData(event.currentTarget);
@@ -175,7 +177,8 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
       <section className="panel feed-panel">
         <div className="panel-heading"><div><h2>Team members</h2><p>Active staff and vendor accounts.</p></div></div>
         <div className="feed-list">{team.map((person)=><div className="feed-item" key={person.id}>
-          <span className="record-mark">{person.name.slice(0,1)}</span><span><strong>{person.name}</strong><small>{labelFor(person.role)}</small></span>
+          <span className="record-mark">{person.name.slice(0,1)}</span><span><strong>{person.name}</strong><small>{labelFor(person.role)} · {
+            locationScope(person) ? locations.find(row=>row.id===person.location_id)?.title ?? "Assigned location" : "All locations"}{person.role==="vendor"?" · Assigned records":""}</small></span>
         </div>)}</div>
       </section>
       <form className="panel pad" onSubmit={submit}><h2>Invite a user</h2>
@@ -191,7 +194,7 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
           {role==="customer"?<label className="field"><span>Customer record</span><select name="customer" required>
             <option value="">Choose a customer</option>{records.filter((row)=>row.kind==="customer").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
           </select></label>:<label className="field"><span>Location access</span><select name="location">
-            <option value="">All locations</option>{records.filter((row)=>row.kind==="location").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
+            {!scope?<option value="">All locations</option>:null}{locations.map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
           </select></label>}
         </div>
         <button className="button primary" disabled={busy||mode!=="live"} type="submit">Send invitation</button>

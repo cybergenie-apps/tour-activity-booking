@@ -5,8 +5,8 @@ import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
-import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft } from "@/lib/model";
-import { closedStates, isOperator, labelFor, stringValue } from "@/lib/model";
+import type { AppDefinition, AppRecord, Conversion, Entity, Profile, RecordDraft, ReferenceRecord } from "@/lib/model";
+import { closedStates, isOperator, labelFor, locationScope, stringValue } from "@/lib/model";
 import { fieldToDraft,localInput } from "@/lib/validation";
 import { ApiError, displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
 import { TourGuestHome } from "./tour-guest-home";
@@ -16,7 +16,7 @@ import { DepartureSeatFilter,matchesDepartureSeats,type SeatFilter } from "./dep
 import { Dashboard, Team } from "./workspace-views";
 
 const app:AppDefinition = definition;
-type WorkspaceData = {profile:Profile;records:AppRecord[];team:Profile[];seats:Record<string,number>;zone:string;mode:"live"|"demo"|"disabled"};
+type WorkspaceData = {profile:Profile;records:AppRecord[];shared:ReferenceRecord[];team:Profile[];seats:Record<string,number>;zone:string;mode:"live"|"demo"|"disabled"};
 type Editing = {key:string;kind:string;record?:AppRecord;initial?:RecordDraft};
 
 import { OperationsCalendar } from "./operations-calendar";
@@ -95,7 +95,7 @@ export function Workspace() {
       : <p role="status">Opening {app.title}…</p>}
   </div>;
 
-  const {profile,records,team,seats,zone,mode} = data;
+  const {profile,records,shared,team,seats,zone,mode} = data;
   const operator = isOperator(profile);
   const entity = app.entities.find((entry) => entry.key === screen);
   const current = entity ? records.filter((item) => item.kind === entity.key) : [];
@@ -178,18 +178,18 @@ export function Workspace() {
           onAdd={() => begin(app.focus[0])}/>:null}
         {screen==="calendar" ? <OperationsCalendar records={records} seats={seats} zone={zone} onOpen={open} refresh={refresh}/>:null}
         {screen==="reports" && operator ? <BusinessReport records={records} zone={zone} onOpen={open}/>:null}
-        {screen==="team" && operator ? <Team team={team} records={records} profile={profile} mode={mode} refresh={refresh}/>:null}
+        {screen==="team" && operator ? <Team team={team} records={[...records,...shared]} profile={profile} mode={mode} refresh={refresh}/>:null}
         {entity ? <>
           <div className="view-heading">
             <div><h1>{entity.plural}</h1><p>{entity.description}</p></div>
-            {operator ? <button className="button primary" type="button" onClick={() => begin(entity.key)}>
+            {operator && !(entity.key==="location" && locationScope(profile)) ? <button className="button primary" type="button" onClick={() => begin(entity.key)}>
               <Glyph name="plus"/> New {entity.label.toLowerCase()}</button> : null}
           </div>
           {entity.key==="departure" && operator?<section className="panel v1-calendar-controls" aria-label="Departure filters">
             <label className="field"><span>From date</span><input type="date" value={departureFrom} onChange={event=>setDepartureFrom(event.target.value)}/></label>
             <label className="field"><span>Through date</span><input type="date" value={departureThrough} onChange={event=>setDepartureThrough(event.target.value)}/></label>
             <label className="field"><span>Activity</span><select value={departureActivity} onChange={event=>setDepartureActivity(event.target.value)}>
-              <option value="">All activities</option>{records.filter(row=>row.kind==="activity").map(row=><option key={row.id} value={row.id}>{row.title}</option>)}</select></label>
+              <option value="">All activities</option>{[...records,...shared].filter(row=>row.kind==="activity").map(row=><option key={row.id} value={row.id}>{row.title}</option>)}</select></label>
             <DepartureSeatFilter value={departureSeats} onChange={setDepartureSeats} refresh={refresh}/>
           </section>:null}
           <RecordsTable key={entity.key} entity={entity} records={records} seats={seats} filtered={filtered} search={search} filter={filter}
@@ -199,7 +199,7 @@ export function Workspace() {
       </main>
     </div>
     {editing && editorEntity ? <RecordEditor key={editing.key} entity={editorEntity} record={editing.record}
-      initial={editing.initial} records={records} people={team} profile={profile} zone={zone} mode={mode}
+      initial={editing.initial} records={records} shared={shared} people={team} profile={profile} zone={zone} mode={mode}
       onClose={() => setEditing(null)} onSave={saved} onConvert={convert} onOpen={open} reload={refresh}/> : null}
   </div>;
 }
