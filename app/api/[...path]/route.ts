@@ -8,7 +8,7 @@ import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
-import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
+import { actor, appResponse, authClient, jsonBody, optionalActor, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
@@ -148,7 +148,7 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data);
+    const saved = await submitIntake(data,await optionalActor());
     const row = await recordById(admin(),saved.id);
     const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
     if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");

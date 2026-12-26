@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { admin,must } from "./database";
 import { newToken,publicCatalog,tokenHash } from "./intake";
-import { queueMessage } from "./messages";
+import { messageContact,queueMessage } from "./messages";
 import { numberValue,scopedLocation,stringValue,type AppRecord,type Profile } from "./model";
 import { assertReader,prepareRecord,recordById,writePrepared } from "./records";
 import { AppError,parse,uuid } from "./validation";
@@ -52,8 +52,8 @@ export async function guestMove(profile:Profile,input:unknown) {
   if(prepared.row.amount_cents!==booking.amount_cents) throw new AppError("This date changes the price. Request an operator review.",409);
   const saved=await writePrepared(db,prepared,undefined,{origin:"guest_move"});
   if(saved.customer_id && saved.starts_at) {
-    const contact=await recordById(db,saved.customer_id);
-    if(contact.data.email) {
+    const contact=await messageContact(db,saved);
+    if(contact?.email) {
       await queueMessage(saved,{channel:"email",subject:"Your departure has moved",body:"Your booking now uses "+destination.title+".",
         link:true,dedup:"tour-move:"+saved.id+":"+saved.version,expectedStart:saved.starts_at,messageType:"move"});
     }
@@ -64,6 +64,7 @@ export async function guestMove(profile:Profile,input:unknown) {
 export async function processTourWaitlist() {
   const db=admin();
   const rows=must(await db.from("app_records").select("*").eq("kind","reservation").eq("status","waitlisted")
+    .not("data","cs",JSON.stringify({intake_contact_state:"review"}))
     .order("created_at").order("id").limit(80)) as AppRecord[];
   let offered=0;
   for(const row of rows) {
@@ -76,8 +77,8 @@ export async function processTourWaitlist() {
       const prepared=await prepareRecord(db,{kind:row.kind,title:row.title,version:row.version,status},row);
       const saved=await writePrepared(db,prepared,undefined,{origin:"waitlist_offer"});
       if(saved.customer_id && saved.starts_at) {
-        const contact=await recordById(db,saved.customer_id);
-        if(contact.data.email) await queueMessage(saved,{
+        const contact=await messageContact(db,saved);
+        if(contact?.email) await queueMessage(saved,{
           channel:"email",subject:"A spot opened for your departure",body:status==="pending"?
             "Open your booking and pay within 30 minutes to keep your places.":"Your places are now reserved.",
           link:true,dedup:"tour-waitlist:"+saved.id+":"+saved.version,expectedStart:saved.starts_at,messageType:"waitlist",

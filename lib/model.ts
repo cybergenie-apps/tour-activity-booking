@@ -260,7 +260,8 @@ export function canView(profile: Profile, record: AppRecord) {
   const recordLocation = record.kind === "location" ? record.id : record.location_id;
   if (location && recordLocation !== location) return false;
   if (profile.role === "customer") {
-    return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
+    return record.data.intake_contact_state !== "review" && !!profile.customer_id &&
+      (record.id === profile.customer_id || record.customer_id === profile.customer_id);
   }
   return profile.role !== "vendor" || record.assignee_id === profile.id;
 }

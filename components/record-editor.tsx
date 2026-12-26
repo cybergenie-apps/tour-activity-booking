@@ -198,6 +198,16 @@ export function RecordEditor({entity,record,initial,records,sharedReferences,peo
               timezone={timeZone} value={data[field.key]} records={records} people={people}
               choices={referenceChoices(field)}
               change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
+            {operator&&record?.data.intake_contact_state&&
+              (record.data.intake_contact_state!=="confirmed"||data.customer!==record.customer_id) ? <div className="field wide">
+              <label className="toggle-line">
+                <input type="checkbox" checked={data.confirm_intake_contact===true}
+                  onChange={(event)=>setData((before)=>({...before,confirm_intake_contact:event.target.checked}))}/>
+                <span>Confirm guest contact</span>
+              </label>
+              <small>{record.data.intake_contact_state==="review" ? "Contact verification is pending. " : ""}
+                The linked guest account can see this record and the verified contact can receive messages.</small>
+            </div>:null}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
               <div className="actions"><select id="price-book-select" value={priceItem} onChange={(event)=>setPriceItem(event.target.value)}>

@@ -1,6 +1,6 @@
 import { AppError } from "./validation";
 import { admin,must,type AdminClient } from "./database";
-import { queueMessage } from "./messages";
+import { messageContact,queueMessage } from "./messages";
 import type { AppRecord,MessageRow } from "./model";
 import { numberValue,stringValue } from "./model";
 import { defaultZone,recordById } from "./records";
@@ -19,11 +19,11 @@ const types:Record<Purpose,MessageRow["message_type"]>={
 };
 async function scheduleNotice(db:AdminClient,row:AppRecord,departure:AppRecord,activity:AppRecord,purpose:Purpose,suffix:string,channel:"email"|"sms"="email") {
   if(!row.customer_id || !row.starts_at) return false;
-  const person=await recordById(db,row.customer_id);
-  if(channel==="email"? !person.data.email:!person.data.phone||person.data.sms_consent!==true) return false;
+  const person=await messageContact(db,row);
+  if(!person || (channel==="email" ? !person.email : !person.phone || !person.sms)) return false;
   const stamp=new Intl.DateTimeFormat("en-US",{dateStyle:"full",timeStyle:"short",timeZone:stringValue(row.data.timezone)||defaultZone})
     .format(new Date(row.starts_at));
-  const vars:TourVariables={guest:person.title,trip:departure.title,departure:stamp,meeting:stringValue(departure.data.meeting||row.data.meeting),
+  const vars:TourVariables={guest:person.name,trip:departure.title,departure:stamp,meeting:stringValue(departure.data.meeting||row.data.meeting),
     brand:stringValue(activity.data.mail_brand)||"Tour Booking",balance:money.format(Math.max(0,row.amount_cents-numberValue(row.data.paid_cents))/100)};
   let query=db.from("app_records").select("*").eq("kind","tour_template").eq("status","published")
     .eq("data->>activity",activity.id).eq("data->>purpose",purpose);
@@ -48,6 +48,7 @@ export async function queueUpcomingTourReminders() {
   const now=Date.now();
   const rows=must(await db.from("app_records").select("*").eq("kind","reservation")
     .in("status",["confirmed","cancelled"]).not("customer_id","is",null)
+    .not("data","cs",JSON.stringify({intake_contact_state:"review"}))
     .gte("starts_at",new Date(now).toISOString())
     .or("starts_at.lte."+new Date(now+7*86400000).toISOString()+",updated_at.gte."+new Date(now-2*86400000).toISOString()+
       ",data->>balance_due_at.lte."+new Date(now).toISOString())

@@ -156,6 +156,53 @@ test("basic CSV preview, repeatable imports, and export through operator API",as
   expect(await result.text()).toContain("Import QA Contact");
 });
 
+testWithGuest("intake keeps anonymous enquiries separate from a returning guest account",async ({page,guest}) => {
+  const {admin,first,must} = await import("../../lib/database");
+  const title = "Contact review " + randomUUID().slice(0,8);
+  async function enquire(from:Page,requestTitle:string) {
+    const response = await from.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"enquiry",title:requestTitle,
+      offer:fixture.ids.activity,name:"Synthetic contact",email:fixture.guestEmail,phone:"+14155550134",smsConsent:false,
+      data:{question:"When does the trip start?"}}});
+    expect(response.status()).toBe(201);
+    return (await response.json() as {id:string}).id;
+  }
+  const anonymous = await enquire(guest,"Anonymous contact " + randomUUID().slice(0,8));
+  await signIn(page,fixture.guestEmail);
+  const verified = await enquire(page,title);
+  const workspace = await page.request.get("/api/workspace");
+  const {records} = await workspace.json() as {records:AppRecord[]};
+  expect(records.some((row) => row.id===verified)).toBe(true);
+  expect(records.some((row) => row.id===anonymous)).toBe(false);
+
+  const db = admin();
+  const row = first(must(await db.from("app_records").select("data").eq("id",verified).single()));
+  must(await db.from("app_records").update({data:{...row.data,intake_contact_state:"review"}}).eq("id",verified));
+  const view = () => page.request.get("/api/record",{params:{id:verified}});
+  expect((await view()).status()).toBe(404);
+  await signIn(guest);
+  await chooseRow(guest,"enquiry",title);
+  const confirm = dialog(guest).getByRole("checkbox",{name:"Confirm guest contact"});
+  await expect(confirm).toBeVisible();
+  await expect(dialog(guest).getByText(/Contact verification is pending/)).toBeVisible();
+  await dialog(guest).screenshot({path:"artifacts/guest-contact-review.png",animations:"disabled"});
+  await dialog(guest).getByRole("button",{name:"Create booking",exact:true}).click();
+  await dialog(guest).getByLabel("Status",{exact:true}).selectOption("waitlisted");
+  await dialog(guest).getByLabel("Departure",{exact:true}).selectOption(fixture.ids.spare);
+  const conversion = await save(guest,"Create booking");
+  expect(conversion.data.intake_contact_state).toBe("review");
+  expect((await page.request.get("/api/record",{params:{id:conversion.id}})).status()).toBe(404);
+  await dialog(guest).getByRole("button",{name:"Close record"}).click();
+  await chooseRow(guest,"enquiry",title);
+  await confirm.check();
+  const reconciled = await save(guest,"Save changes");
+  expect(reconciled.data.intake_contact_state).toBe("confirmed");
+  expect((await view()).status()).toBe(200);
+  const sms = await guest.request.post("/api/message",{data:{id:verified,channel:"sms",subject:"Synthetic enquiry",
+    body:"Synthetic message",link:false}});
+  expect(sms.status()).toBe(409);
+  expect((await sms.json()).code).toBe("CONSENT");
+});
+
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {
   const email = uniqueEmail("public");
   const slug:string = definition.slug;

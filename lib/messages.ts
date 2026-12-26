@@ -1,10 +1,29 @@
-import { admin, appOrigin, integrationsMode, must } from "./database";
+import { admin, appOrigin, integrationsMode, must, type AdminClient } from "./database";
 import { newToken, tokenHash } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
 import { isTwilioMessageSid, prepareTwilioSms, readTwilioWebhook, smsBodyLimit, submitTwilioSms, twilioInboundMessageTime, twilioXml, unconfirmedSmsNote } from "./twilio";
 import { AppError, e164, parse, uuid } from "./validation";
+
+export async function messageContact(db:AdminClient,row: AppRecord) {
+  const state = row.data.intake_contact_state;
+  if (state === "review" || !row.customer_id) return null;
+  if (state === "submitted") {
+    const phone = e164(stringValue(row.data.intake_contact_phone));
+    let sms = !!phone && row.data.intake_contact_sms === true;
+    if (sms && row.data.intake_contact_account !== true) {
+      const contact = await recordById(db,row.customer_id);
+      sms = phone === e164(stringValue(contact.data.phone)) && contact.data.sms_consent === true;
+    }
+    return {name:stringValue(row.data.intake_contact_name),email:stringValue(row.data.intake_contact_email),phone,sms};
+  }
+  const contact = await recordById(db,row.customer_id);
+  const phone = e164(stringValue(contact.data.phone));
+  const requestConsent = state !== "confirmed" ||
+    row.data.intake_contact_sms === true && phone === e164(stringValue(row.data.intake_contact_phone));
+  return {name:contact.title,email:stringValue(contact.data.email),phone,sms:contact.data.sms_consent === true && requestConsent};
+}
 
 export async function queueMessage(
   row: AppRecord,
@@ -16,14 +35,13 @@ export async function queueMessage(
     assertReader(profile,row);
   }
   const db = admin();
-  if (!row.customer_id) throw new AppError("Add a customer to send a message.");
-  const contact = await recordById(db,row.customer_id);
-  const email = stringValue(contact.data.email);
-  const phone = e164(stringValue(contact.data.phone));
+  const contact = await messageContact(db,row);
+  if (!contact) throw new AppError(row.customer_id ? "Verify the guest contact before sending a message." : "Add a customer to send a message.",409,"CONTACT");
+  const {email,phone} = contact;
   const recipient = input.channel === "email" ? email : phone;
   if (!recipient) throw new AppError("This contact has no " + (input.channel === "email" ? "email." : "mobile number."));
   if (input.channel === "sms") {
-    if (contact.data.sms_consent !== true) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
+    if (!contact.sms) throw new AppError("Record the customer’s SMS opt-in first.",409,"CONSENT");
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
@@ -55,10 +73,8 @@ export async function queueMessage(
 }
 
 export async function queueUpdate(row:AppRecord,reason:string) {
-  if (!row.customer_id) return;
-  const db = admin();
-  const contact = await recordById(db,row.customer_id);
-  if (!contact.data.email) return;
+  const contact = await messageContact(admin(),row);
+  if (!contact?.email) return;
   await queueMessage(row,{
     channel:"email",subject:definition.title + " update",
     body:row.title + " is now " + labelFor(row.status).toLowerCase() + ".",link:true,
@@ -95,8 +111,15 @@ type Delivery = {
 
 async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
+  const record = await recordById(db,job.record_id);
+  if (record.data.intake_contact_state === "review") return {status:"suppressed",id:null};
+  const contact = job.expected_start || job.channel === "sms" || record.data.intake_contact_state
+    ? await messageContact(db,record) : null;
+  if (record.data.intake_contact_state && (job.channel === "email" ? contact?.email : contact?.phone) !== job.recipient) {
+    return {status:"suppressed",id:null};
+  }
   if (job.expected_start) {
-    const booking = await recordById(db,job.record_id);
+    const booking = record;
     const isOffer=job.message_type==="waitlist" && ["pending","confirmed"].includes(booking.status) &&
       (!booking.hold_until||Date.parse(booking.hold_until)>Date.now());
     const eligible=job.message_type==="cancellation"?booking.status==="cancelled":isOffer||booking.status==="confirmed";
@@ -106,9 +129,8 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
       return {status:"suppressed",id:null};
     }
     const departure = await recordById(db,booking.parent_id);
-    const contact = await recordById(db,booking.customer_id);
     const activity = await recordById(db,stringValue(departure.data.activity));
-    if ((departure.status==="cancelled" && job.message_type!=="cancellation") || (job.channel==="email"&&contact.data.email!==job.recipient) ||
+    if ((departure.status==="cancelled" && job.message_type!=="cancellation") || (job.channel==="email"&&contact?.email!==job.recipient) ||
       (["confirmation","cancellation"].includes(job.message_type??"") && activity.data.send_booking_notices!==true) ||
       (job.message_type==="balance" && activity.data.balance_reminders!==true) ||
       ((!job.message_type||job.message_type==="reminder") &&
@@ -119,9 +141,7 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   }
   if (job.channel === "sms") {
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",job.recipient).eq("active",true).maybeSingle());
-    const record = await recordById(db,job.record_id);
-    const contact = record.customer_id && await recordById(db,record.customer_id);
-    if (blocked || !contact || contact.data.sms_consent !== true || e164(stringValue(contact.data.phone)) !== job.recipient) {
+    if (blocked || !contact?.sms || contact.phone !== job.recipient) {
       return {status:"suppressed",id:null};
     }
   }

@@ -5,7 +5,7 @@ import { loadEnvFile } from "node:process";
 import { createClient } from "@supabase/supabase-js";
 import { admin, first, integrationsMode, must, publicConfig } from "../lib/database";
 import { definition } from "../lib/definition";
-import type { AppRecord, Charge } from "../lib/model";
+import { canView,type AppRecord,type Charge,type Profile } from "../lib/model";
 
 loadEnvFile(".env.local");
 assert.equal(integrationsMode(),"demo","Tests require a loopback database with synthetic data.");
@@ -63,6 +63,88 @@ assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers
 const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
 console.log("✓ Migrations, authentication, row access, and restricted RPCs");
+
+{
+  const userId = auth.data.user?.id;
+  assert.ok(userId);
+  const profile = first(must(await db.from("app_profiles").select("*").eq("id",userId).single())) as Profile;
+  const email = fixture.guestEmail;
+  const randomBucket = randomUUID();
+  const intake = (requestId:string,phone:string,smsConsent:boolean,verifiedProfileId?:string) => db.rpc("app_create_intake",{
+    p_key:requestId,p_bucket:randomBucket,p_contact:{name:"Synthetic enquiry guest",email,phone,sms_consent:smsConsent,
+      verified_profile_id:verifiedProfileId},
+    p_row:{id:randomUUID(),kind:"enquiry",title:"Synthetic enquiry",status:"new",location_id:fixture.ids.site,data:{}},
+    p_resources:[],p_quantity:1,p_credit:null,p_token_hash:requestId.replaceAll("-",""),
+    p_token_expires:new Date(Date.now()+3600000).toISOString(),
+  });
+  const firstId = randomUUID();
+  const firstEnquiry = first(must(await intake(firstId,"+14155550131",true)) as AppRecord | AppRecord[]);
+  const secondEnquiry = first(must(await intake(randomUUID(),"+14155550132",false)) as AppRecord | AppRecord[]);
+  const replay = first(must(await intake(firstId,"+14155550131",true)) as AppRecord | AppRecord[]);
+  assert.notEqual(firstEnquiry.customer_id,profile.customer_id);
+  assert.equal(canView(profile,firstEnquiry),false);
+  assert.notEqual(secondEnquiry.customer_id,firstEnquiry.customer_id);
+  assert.equal(replay.id,firstEnquiry.id);
+  assert.equal(replay.customer_id,firstEnquiry.customer_id);
+  const secondContact = first(must(await db.from("app_records").select("data").eq("id",secondEnquiry.customer_id).single()));
+  assert.equal(secondContact.data.phone,"+14155550132");
+  assert.equal(secondContact.data.sms_consent,false);
+  const {messageContact,processMessages,queueMessage} = await import("../lib/messages");
+  const delivery = await messageContact(db,secondEnquiry);
+  assert.equal(delivery?.phone,"+14155550132");
+  assert.equal(delivery?.sms,false);
+  const verified = first(must(await intake(randomUUID(),"+14155550133",false,userId)) as AppRecord | AppRecord[]);
+  assert.equal(verified.customer_id,profile.customer_id);
+  assert.equal(canView(profile,verified),true);
+  assert.equal((await messageContact(db,verified))?.phone,"+14155550133");
+  const savedContact = first(must(await db.from("app_records").select("data").eq("id",profile.customer_id).single()));
+  try {
+    must(await db.from("app_records").update({data:{...savedContact.data,sms_consent:false}}).eq("id",profile.customer_id));
+    const optedIn = first(must(await intake(randomUUID(),savedContact.data.phone,true,userId)) as AppRecord | AppRecord[]);
+    assert.equal((await messageContact(db,optedIn))?.sms,true);
+  } finally {
+    must(await db.from("app_records").update({data:savedContact.data}).eq("id",profile.customer_id));
+  }
+  const review = first(must(await db.from("app_records").update({data:{...verified.data,intake_contact_state:"review"}})
+    .eq("id",verified.id).select("*").single())) as AppRecord;
+  assert.equal(canView(profile,review),false);
+  assert.equal(await messageContact(db,review),null);
+  const sms = {channel:"sms" as const,subject:"Synthetic enquiry",body:"Synthetic message"};
+  const bookingId = randomUUID();
+  const {portalAction,tokenHash} = await import("../lib/intake");
+  const portalToken = randomUUID().replaceAll("-", "");
+  const phone = "+14155550131";
+  const laterStop = {p_phone:phone,p_active:true,p_message_sid:"SM"+randomUUID().replaceAll("-",""),
+    p_occurred_at:new Date().toISOString()};
+  try {
+    must(await db.from("app_records").insert({id:bookingId,kind:"reservation",title:"Synthetic contact booking",
+      status:"confirmed",customer_id:profile.customer_id,location_id:fixture.ids.site,data:verified.data}));
+    must(await db.from("app_portal_links").insert({record_id:bookingId,token_hash:tokenHash(portalToken),
+      expires_at:new Date(Date.now()+3600000).toISOString()}));
+    await portalAction(portalToken,"message","Please confirm the meeting point.");
+    const child = first(must(await db.from("app_records").select("*").eq("parent_id",bookingId).single())) as AppRecord;
+    assert.equal((await messageContact(db,child))?.phone,"+14155550133");
+    await assert.rejects(queueMessage(child,sms),/opt-in/);
+    await assert.rejects(queueMessage(review,sms),/Verify the guest contact/);
+    await assert.rejects(queueMessage(secondEnquiry,sms),/opt-in/);
+    must(await db.from("app_records").update({data:{email,phone,sms_consent:false}}).eq("id",firstEnquiry.customer_id));
+    await assert.rejects(queueMessage(firstEnquiry,sms),/opt-in/);
+    must(await db.from("app_records").update({data:{email,phone,sms_consent:true}}).eq("id",firstEnquiry.customer_id));
+    await queueMessage(firstEnquiry,sms);
+    must(await db.rpc("app_apply_twilio_sms_consent",laterStop));
+    await assert.rejects(queueMessage(firstEnquiry,sms),/opted out/);
+    await processMessages();
+    const processed = first(must(await db.from("app_messages").select("recipient,status").eq("record_id",firstEnquiry.id).single()));
+    assert.deepEqual(processed,{recipient:phone,status:"suppressed"});
+  } finally {
+    must(await db.from("app_records").delete().eq("parent_id",bookingId));
+    must(await db.from("app_records").delete().eq("id",bookingId));
+    must(await db.from("app_messages").delete().eq("record_id",firstEnquiry.id));
+    must(await db.from("app_sms_opt_out").delete().eq("phone",phone));
+    must(await db.from("app_provider_events").delete().eq("provider","twilio_sms_consent").eq("id",laterStop.p_message_sid));
+  }
+  console.log("✓ Separate public intake contacts, consent, and retry identity");
+}
 
 {
   const phone = "+14155550116";

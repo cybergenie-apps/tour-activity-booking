@@ -99,7 +99,7 @@ function inputValue(value: unknown): FieldValue {
   return null;
 }
 
-export async function submitIntake(input: IntakeInput) {
+export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
   const db = admin();
   const mode = modeFor(input.mode);
   const entity = entityFor(mode.kind);
@@ -197,7 +197,8 @@ export async function submitIntake(input: IntakeInput) {
       prepared.row.data.booking_answers=questions.answers;
     }
     return first(must(await db.rpc("app_create_intake",{
-      p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent},
+      p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent,
+        verified_profile_id:profile?.role === "customer" ? profile.id : null},
       p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
       p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
     })) as AppRecord | AppRecord[]);

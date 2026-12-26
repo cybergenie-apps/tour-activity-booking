@@ -233,6 +233,33 @@ export async function prepareRecord(
     if (zone === defaultZone && occurrence?.data.timezone) data.timezone = occurrence.data.timezone;
   }
   if (customer && entity.fields.some((field) => field.key === "customer")) data.customer = customer;
+  const enquiryId = profile && !previous && entity.key === "reservation" ? referenceId(draft.data?.intake_enquiry_id) : null;
+  if (enquiryId && profile) {
+    const enquiry = await recordById(db,enquiryId);
+    assertReader(profile,enquiry);
+    if (enquiry.kind !== "enquiry") throw new AppError("Choose an enquiry to convert.");
+    if (enquiry.data.intake_contact_state && enquiry.customer_id !== customer) {
+      data.intake_contact_state = "review";
+    } else if (customer) {
+      Object.assign(data,Object.fromEntries(Object.entries(enquiry.data).filter(([key]) => key.startsWith("intake_contact_"))));
+    }
+  }
+  if (previous?.data.intake_contact_state && customer !== previous.customer_id) data.intake_contact_sms = false;
+  if (profile && previous?.data.intake_contact_state) {
+    if (draft.data?.confirm_intake_contact === true) {
+      assertOperator(profile);
+      if (entity.key === "change_request" && (parent?.data.intake_contact_state === "review" || parent?.customer_id !== customer)) {
+        throw new AppError("Use the linked booking's verified guest contact.",409,"CONTACT");
+      }
+      if (!customer) throw new AppError("Choose the verified guest contact first.");
+      const contact = await recordById(db,customer);
+      assertReader(profile,contact);
+      data.intake_contact_state = "confirmed";
+      delete data.intake_contact_name;
+      delete data.intake_contact_email;
+    } else if (customer !== previous.customer_id) data.intake_contact_state = "review";
+  }
+  if (entity.key === "change_request" && parent?.data.intake_contact_state === "review") data.intake_contact_state = "review";
 
   const assignee = referenceId(data.assignee);
   if (assignee) {

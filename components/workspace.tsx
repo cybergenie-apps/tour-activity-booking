@@ -76,6 +76,7 @@ export function Workspace() {
       const field = entity.fields.find(({key}) => key === destination);
       if (field && value !== undefined) next[destination]=fieldToDraft(field,value);
     }
+    if (record.kind === "enquiry" && action.target === "reservation") next.intake_enquiry_id = record.id;
     begin(action.target,{kind:action.target,title:record.title,status:action.status,data:next});
   }
   async function saved(record:AppRecord) {
