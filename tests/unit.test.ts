@@ -140,6 +140,18 @@ test("public reservations validate ticket and add-on counts before looking up op
     {tier_lines:[id+":2"],addons:[other]});
 });
 
+test("public discovery requires production opt-in and a public HTTPS origin",async () => {
+  const {searchOrigin}=await import("../lib/public-search");
+  const enabled={PUBLIC_INDEXING:"enabled",NODE_ENV:"production",APP_URL:"https://catalog.example.com"};
+  assert.equal(searchOrigin(enabled),"https://catalog.example.com");
+  assert.equal(searchOrigin({...enabled,VERCEL_ENV:"production"}),"https://catalog.example.com");
+  for (const overrides of [
+    {PUBLIC_INDEXING:"disabled"},{NODE_ENV:"development"},{VERCEL_ENV:"preview"},{INTEGRATIONS_MODE:"demo"},
+    {APP_URL:"http://catalog.example.com"},{APP_URL:"https://127.0.0.1"},{APP_URL:"https://[::1]"},
+    {APP_URL:"https://demo.localhost"},{APP_URL:"https://catalog.example.com/path"},
+  ]) assert.equal(searchOrigin({...enabled,...overrides}),null);
+});
+
 test("Twilio sends a form request and separates accepted, retryable, and unknown results", async (t) => {
   const environment = {
     APP_URL: "https://example.invalid",

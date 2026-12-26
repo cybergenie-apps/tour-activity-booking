@@ -625,9 +625,9 @@ testWithGuest("a narrow booking form retries availability and offers an explicit
     public:true,capacity:1,amount:"45"},"open");
   await make("ticket_tier","Adult paddler",{activity:activity.id,amount:"40",public:true},"active");
   await guest.setViewportSize({width:320,height:760});
-  await guest.route("**/api/public",route=>route.fulfill({status:503,json:{error:"Availability is temporarily unavailable."}}),{times:1});
+  await guest.route(/\/api\/public(?:\?|$)/,route=>route.fulfill({status:503,json:{error:"Availability is temporarily unavailable."}}),{times:1});
   await guest.goto("/request?mode=reservation&offer="+departure.id);
-  await expect(guest.getByRole("alert")).toHaveText("Availability is temporarily unavailable.");
+  await expect(guest.getByRole("alert").filter({hasText:"Availability is temporarily unavailable."})).toBeVisible();
   const email=uniqueEmail("waitlist");
   await contact(guest,"Avery Paddler",email);
   await guest.getByRole("button",{name:"Retry availability"}).click();
@@ -719,6 +719,28 @@ test("calendar and departures use public inventory math after a shared resource 
   await page.getByLabel("Activity",{exact:false}).selectOption(activity.id);
   await page.getByLabel("Departure seats").selectOption("open");
   await expect(page.locator(".table-record").filter({hasText:"Bay photo tour"})).toContainText("2 seats left");
+});
+
+testWithGuest("an existing guest can move within an unpublished trip",async ({page,guest})=>{
+  await signIn(page);
+  async function make(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const location=fixture.ids.site;
+  const activity=await make("activity","Private paddling group","active",{location,public:false,allow_guest_moves:true});
+  const departure={location,activity:activity.id,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:4,amount:"25",public:true};
+  const original=await make("departure","Original private departure","open",departure);
+  const replacement=await make("departure","Alternative private departure","open",departure);
+  const booking=await make("reservation","Private group booking","confirmed",
+    {location,departure:original.id,customer:fixture.ids.member,quantity:1});
+  await signIn(guest,fixture.guestEmail);
+  const choices=await guest.request.get("/api/tour/guest/move",{params:{id:booking.id}});
+  expect(choices.ok(),await choices.text()).toBeTruthy();
+  expect((await choices.json()).map((item:{id:string})=>item.id)).toEqual([replacement.id]);
+  const moved=await guest.request.post("/api/tour/guest/move",{data:{id:booking.id,version:booking.version,departure:replacement.id}});
+  expect(moved.status()).toBe(200);
 });
 
 test("trend totals split booked travel, receipts, and refunds delivered out of order",async ({page})=>{

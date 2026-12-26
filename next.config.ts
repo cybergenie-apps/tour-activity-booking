@@ -4,6 +4,7 @@ const config: NextConfig = {
   poweredByHeader: false,
   async headers() {
     return [
+      { source: "/:section(api|auth|embed|portal|request|sign-in|workspace)/:path*", headers: [{key:"X-Robots-Tag",value:"noindex, nofollow"}] },
       { source: "/portal/:path*", headers: [{ key: "Cache-Control", value: "private, no-store" }] },
       {
         source: "/:path*",

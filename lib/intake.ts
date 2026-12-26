@@ -2,7 +2,7 @@ import { departureSeats } from "./tour-availability";
 import { autoBalanceView } from "./tour-auto-balance";
 import { tourWaivers, waiverConsent } from "./tour-waivers";
 import { bookingQuestions,validateBookingAnswers } from "./booking-questions";
-import { acceptsTourBooking } from "./booking-window";
+import { acceptsTourBooking,tourBookingBounds } from "./booking-window";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { availableAtLocation, guestFieldVisible, labelFor, numberValue, stringValue } from "./model";
@@ -26,29 +26,54 @@ export function modeFor(key: string) {
   return mode;
 }
 
+const publishedStatus = (kind:string) => kind === "departure" ? "open" : "active";
+
 function publicRow(row: AppRecord, mode: Intake) {
-  return row.kind === mode.catalog && ["open","active"].includes(row.status) && row.data.public === true &&
+  return row.kind === mode.catalog && row.status === publishedStatus(row.kind) && row.data.public === true &&
     (!mode.futureOnly || !!row.starts_at && Date.parse(row.starts_at) > Date.now());
 }
 
-export async function publicCatalog(departureLocation?:string|null) {
+export const publishedCatalogRows = (db:AdminClient,kind:string,columns="*") => db.from("app_records").select(columns)
+  .eq("kind",kind).eq("status",publishedStatus(kind)).eq("data->>public","true");
+
+type CatalogQuery = {location?:string|null;activity?:string;bookedActivity?:AppRecord;selection?:{mode:string;id:string}};
+const idBatches = (ids:string[]) => Array.from({length:Math.ceil(ids.length/100)},(_,index)=>ids.slice(index*100,(index+1)*100));
+
+export async function publicCatalog({location,activity,bookedActivity,selection}:CatalogQuery={}) {
   const db = admin();
   const catalog: Record<string,PublicOffer[]> = {};
+  const activityFilter = bookedActivity?.id ?? activity;
+  const scopedActivity = bookedActivity ?? (activity ?
+    must(await publishedCatalogRows(db,"activity").eq("id",activity).maybeSingle()) as unknown as AppRecord|null : null);
+  if (activityFilter && !scopedActivity) return {catalog,options:[]};
+  const clock=Date.now();
   for (const mode of definition.intake) {
-    if (!mode.catalog) continue;
-    let query = db.from("app_records").select("*").eq("kind",mode.catalog).eq("data->>public","true")
-      .in("status",["open","active"]).order("starts_at",{ascending:true,nullsFirst:false}).limit(250);
-    if (mode.futureOnly) query = query.gt("starts_at",new Date().toISOString());
-    if (mode.catalog === "departure" && departureLocation !== undefined) {
-      query = departureLocation ? query.eq("location_id",departureLocation) : query.is("location_id",null);
+    const kind = mode.catalog;
+    if (!kind || activityFilter && kind!=="departure") continue;
+    const buildQuery = () => {
+      let query = publishedCatalogRows(db,kind);
+      if (mode.futureOnly) query = query.gt("starts_at",new Date(clock).toISOString());
+      if (kind === "departure") {
+        if (location !== undefined) query = location ? query.eq("location_id",location) : query.is("location_id",null);
+        if (activityFilter) query = query.eq("data->>activity",activityFilter);
+        if (scopedActivity) {
+          const {from,until}=tourBookingBounds(scopedActivity,clock);
+          query=query.gte("starts_at",new Date(from).toISOString());
+          if (until!==null) query=query.lte("starts_at",new Date(until).toISOString());
+        }
+      }
+      return query;
+    };
+    const rows = must(await buildQuery().order(kind==="departure"?"starts_at":"title").order("id").limit(250)) as unknown as AppRecord[];
+    if (selection?.mode === mode.key && !rows.some(row => row.id===selection.id)) {
+      const picked = must(await buildQuery().eq("id",selection.id).maybeSingle()) as unknown as AppRecord|null;
+      if (picked) rows.unshift(picked);
     }
-    const rows = must(await query) as AppRecord[];
     const counts = mode.catalog==="departure" ? await departureSeats(db,rows.map(row=>row.id)) : {};
     const activityIds = [...new Set(rows.map(row=>stringValue(row.data.activity)).filter(Boolean))];
-    const activities = mode.catalog==="departure" && activityIds.length
-      ? must(await db.from("app_records").select("*").in("id",activityIds)) as AppRecord[] : [];
+    const activities = scopedActivity ? [scopedActivity] : mode.catalog==="departure" ? (await Promise.all(idBatches(activityIds).map(async ids =>
+      must(await publishedCatalogRows(db,"activity").in("id",ids)) as unknown as AppRecord[]))).flat() : [];
     const byActivity = new Map(activities.map(row=>[row.id,row]));
-    const clock = Date.now();
     const bookableRows = mode.catalog === "departure" ? rows.filter(row => {
       const activity = byActivity.get(stringValue(row.data.activity));
       return counts[row.id]!==undefined && !!activity && acceptsTourBooking(activity,row.starts_at,clock);
@@ -58,17 +83,22 @@ export async function publicCatalog(departureLocation?:string|null) {
       available:counts[row.id],
       amount_cents:row.amount_cents,detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
-      ),...(mode.catalog === "departure" ? {location_id:row.location_id} : {}),pay_later:byActivity.get(stringValue(row.data.activity))?.data.allow_pay_later===true,
+      ),...(mode.catalog === "departure" ? {location_id:row.location_id,base_amount_cents:numberValue(row.data.amount)} : {}),
+        pay_later:byActivity.get(stringValue(row.data.activity))?.data.allow_pay_later===true,
         waitlist_available:byActivity.get(stringValue(row.data.activity))?.data.auto_waitlist===true,
         booking_question_schema:JSON.stringify(bookingQuestions(byActivity.get(stringValue(row.data.activity))?.data.booking_questions))},
     }));
   }
   const options: {id:string; kind:string; activity:string; title:string; amount:number; location_id:string|null}[] = [];
-  if (definition.slug === "tour-booking") {
-    const rows = must(await db.from("app_records").select("*").in("kind",["ticket_tier","addon"])
-      .eq("status","active").eq("data->>public","true").limit(400)) as AppRecord[];
+  const selected = selection?.mode === "reservation" ? catalog.reservation?.find(item => item.id === selection.id) : null;
+  if (selected) {
+    const optionLocation=stringValue(selected.detail.location_id);
+    const query=db.from("app_records").select("*").in("kind",["ticket_tier","addon"])
+      .eq("status","active").eq("data->>public","true").eq("data->>activity",stringValue(selected.detail.activity));
+    const scoped=optionLocation ? query.or("location_id.is.null,location_id.eq."+optionLocation) : query.is("location_id",null);
+    const rows=must(await scoped.order("id").limit(400)) as AppRecord[];
     options.push(...rows.map((row) => ({
-      id:row.id,kind:row.kind,title:row.title,activity:stringValue(row.data.activity),amount:row.amount_cents,location_id:row.location_id,
+      id:row.id,kind:row.kind,title:row.title,activity:stringValue(row.data.activity),amount:numberValue(row.data.amount),location_id:row.location_id,
     })));
   }
   return {catalog,options};
@@ -154,7 +184,8 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
     if(input.payLater && activity.data.allow_pay_later!==true) throw new AppError("Pay Later is unavailable for this trip.",409,"OFFER");
     deferPayment=input.payLater;
     allowWaitlist=activity.data.auto_waitlist===true;
-    if (activity.status !== "active") throw new AppError("This activity is no longer available.",409,"OFFER");
+    if (activity.kind !== "activity" || activity.status !== "active" || activity.data.public !== true)
+      throw new AppError("This activity is no longer available.",409,"OFFER");
     const fields=bookingQuestions(activity.data.booking_questions);
     const schema=JSON.stringify(fields);
     if((fields.length||input.data.booking_question_schema!==undefined)&&input.data.booking_question_schema!==schema)

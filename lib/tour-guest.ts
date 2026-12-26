@@ -34,7 +34,7 @@ async function moveContext(profile:Profile,id:string) {
 }
 export async function guestMoveChoices(profile:Profile,id:string) {
   const {booking,departure,activity}=await moveContext(profile,id);
-  const catalog=await publicCatalog(departure.location_id);
+  const catalog=await publicCatalog({location:departure.location_id,bookedActivity:activity});
   return (catalog.catalog.reservation??[]).filter(row=>row.id!==departure.id && row.detail.activity===activity.id &&
     (row.available??0)>=numberValue(booking.data.quantity));
 }

@@ -346,6 +346,10 @@ tbody tr:hover { background:#f8faf8; }
 .trip-media { position: relative; min-height: 185px; aspect-ratio: 16 / 10; overflow: hidden; }
 .trip-media img { object-fit: cover; }
 .trip-itinerary { white-space: pre-line; }
+.trip-index h1,.trip-card h2,.trip-departure>span { overflow-wrap:anywhere; }
+.trip-departure { grid-template-columns:minmax(0,1fr) minmax(0,8rem) auto; }
+.trip-departure small { display:block; }
 @media(max-width: 640px) { .trip-filter { grid-template-columns: 1fr; } }
+@media(max-width: 420px) { .trip-departure { grid-template-columns:minmax(0,1fr) auto; } }
 
 .manifest-signature { display: block; margin-top: .2rem; white-space: nowrap; }

@@ -56,8 +56,12 @@ async function handleGet(request:Request, path:string[]) {
       assertReader(profile,row);
       return appResponse(row);
     }
-    case "public":
-      return appResponse(await publicCatalog());
+    case "public": {
+      const offer = url.searchParams.get("offer");
+      const mode = url.searchParams.get("mode");
+      const selection = offer && mode && uuid.safeParse(offer).success ? {mode,id:offer.toLowerCase()} : undefined;
+      return appResponse(await publicCatalog({selection}));
+    }
     case "portal": {
       const db = admin();
       return appResponse(await portalView(db,await portalRecord(db,readToken(url))));

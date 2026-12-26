@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
-import { availableAtLocation, stringValue, valueArray } from "@/lib/model";
+import { availableAtLocation, numberValue, stringValue, valueArray } from "@/lib/model";
 import { savedQuestions } from "@/lib/booking-questions";
 import { ApiError, defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
 
@@ -22,7 +22,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
   const [availabilityError,setAvailabilityError] = useState("");
   const [loadingAvailability,setLoadingAvailability] = useState(true);
   const [loadAttempt,setLoadAttempt] = useState(0);
-  const [offer,setOffer] = useState(initialOffer ?? "");
+  const [offer,setOffer] = useState(initialOffer?.toLowerCase() ?? "");
   const [name,setName] = useState("");
   const [email,setEmail] = useState("");
   const [phone,setPhone] = useState("");
@@ -37,13 +37,14 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
   const [savedLink,setSavedLink] = useState("");
   const requestId = useRef<string|null>(null);
   const partySizeId = useId();
+  const catalogPath = offer ? "public?"+new URLSearchParams({mode:mode.key,offer}) : "public";
   useEffect(() => {
     let current = true;
-    requestJson<CatalogResponse>("public").then((value) => {if (current) setCatalog(value);})
+    requestJson<CatalogResponse>(catalogPath).then((value) => {if (current) setCatalog(value);})
       .catch((error) => {if (current) setAvailabilityError(messageOf(error));})
       .finally(() => {if (current) setLoadingAvailability(false);});
     return () => {current = false;};
-  },[loadAttempt]);
+  },[catalogPath,loadAttempt]);
 
   const entity = app.entities.find((item) => item.key === mode.kind)!;
   const offers = catalog?.catalog[mode.key] ?? [];
@@ -93,12 +94,7 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
     } catch (error) {
       setError(messageOf(error));
       if (error instanceof ApiError && (error.code === "CAPACITY" || error.code === "SCHEDULE" || error.code === "OFFER")) {
-        try {
-          const updated = await requestJson<CatalogResponse>("public");
-          setCatalog(updated);
-        } catch (loadError) {
-          setAvailabilityError(messageOf(loadError));
-        }
+        setAvailabilityError("");setLoadingAvailability(true);setLoadAttempt(attempt=>attempt+1);
       }
     } finally { setBusy(false); }
   }
@@ -109,8 +105,9 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
       <h1>{mode.label}</h1>
       <p>{mode.description}</p>
       {app.intake.length > 1 ? <div className="tab-list" aria-label="Choose a request type">
-        {app.intake.map((item) => <button type="button" key={item.key} aria-pressed={mode.key === item.key}
+        {app.intake.map((item) => <button type="button" key={item.key} aria-pressed={mode.key === item.key} disabled={busy}
           className={mode.key === item.key ? "selected" : ""} onClick={() => {
+            if (offer) {setAvailabilityError("");setLoadingAvailability(true);}
             setMode(item);setOffer("");setData({});setAnswerDraft(null);setSavedLink("");setError("");
             setWaitlist(false);setPayLater(false);requestId.current=null;
           }}>{item.label}</button>)}
@@ -131,16 +128,17 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
         {catalog && !offers.length ? <p className="empty-inline">There are no public options available right now.</p> : null}
         {offers.map((item) => <label key={item.id} className={"offer"+(offer === item.id ? " chosen" : "")}
           data-sold-out={item.available === 0 || undefined}>
-          <input type="radio" name="offer" value={item.id} checked={offer === item.id} required disabled={item.available===0&&item.detail.waitlist_available!==true}
+          <input type="radio" name="offer" value={item.id} checked={offer === item.id} required disabled={busy || item.available===0&&item.detail.waitlist_available!==true}
             onChange={() => {
+              setAvailabilityError("");setLoadingAvailability(true);
               setOffer(item.id);setData({});setAnswerDraft(null);setWaitlist(false);setPayLater(false);requestId.current=null;setError("");
             }}/>
           <span><strong>{item.title}</strong>
-            {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone))}</small> : null}
+            {item.starts_at ? <small>{displayDate(item.starts_at,stringValue(item.detail.timezone)||defaultZone)}</small> : null}
             {item.description ? <small>{item.description}</small> : null}</span>
           <span className="offer-summary">
-            {item.amount_cents || mode.kind==="reservation" ? <span className="offer-price">
-              {item.amount_cents ? Money(item.amount_cents) : "Free"}</span> : null}
+            {mode.kind==="reservation" ? <><span className="offer-price">{Money(numberValue(item.detail.base_amount_cents))}</span>
+              <small>Base fare</small></> : item.amount_cents ? <span className="offer-price">{Money(item.amount_cents)}</span> : null}
             {item.available !== undefined ? <small className="offer-availability">{item.available === 0
               ? (item.detail.waitlist_available===true?"Full · join waitlist":"Sold out") : item.available + (item.available === 1 ? " spot left" : " spots left")}</small> : null}
           </span>
