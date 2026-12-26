@@ -1,6 +1,6 @@
 import { departureSeats } from "./tour-availability";
 import { autoBalanceView } from "./tour-auto-balance";
-import { tourWaivers } from "./tour-waivers";
+import { tourWaivers, waiverConsent } from "./tour-waivers";
 import { bookingQuestions,validateBookingAnswers } from "./booking-questions";
 import { acceptsTourBooking } from "./booking-window";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
@@ -262,6 +262,7 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
     canMessage:["reservation","ticket","event","inquiry","enquiry","request","enrollment"].includes(row.kind) &&
       !["cancelled","refunded","closed","completed","expired"].includes(row.status),
     canWaive:false,
+    waiverConsent:waiverConsent(row),
     participants:await tourWaivers(db,row),
     autoBalance:await autoBalanceView(row),
     payments:expired ? [] : allowedPayments(entity,row).map(({purpose,label,amount}) => ({purpose,label,amount})),

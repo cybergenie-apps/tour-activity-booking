@@ -89,6 +89,9 @@ test("deposit and balance rules use posted payments and exclude expired holds", 
   const row = {status:"accepted",amount_cents:1500,hold_until:null,data:{deposit:300,paid_cents:300}};
   assert.deepEqual(allowedPayments(entity,row).map(({amount})=>amount),[1200]);
   assert.equal(allowedPayments(entity,{...row,hold_until:"2000-01-01T00:00:00Z"}).length,0);
+  const booking = {status:"pending",amount_cents:5000,hold_until:null,data:{booking_deposit:8000,paid_cents:2000}};
+  const reservation = app.entities.find(({key})=>key==="reservation")!;
+  assert.deepEqual(allowedPayments(reservation,booking).map(({purpose,amount})=>({purpose,amount})),[{purpose:"deposit",amount:3000}]);
 });
 test("phone numbers normalize country codes for transactional consent", () => {
   assert.equal(e164("(415) 555-0101"),"+14155550101");

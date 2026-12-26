@@ -1,13 +1,13 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { guestCalendar } from "@/lib/guest-calendar";
 import { TourParticipantWaivers } from "./tour-participant-waivers";
 import { definition } from "@/lib/definition";
-import type { AppDefinition, PaymentPurpose, PortalView } from "@/lib/model";
+import type { AppDefinition, BalanceConsent, PaymentPurpose, PortalView } from "@/lib/model";
 import { stringValue } from "@/lib/model";
-import { displayDate, displayDetail, Failure, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status } from "./ui";
+import { ApiError, displayDate, displayDetail, Failure, Glyph, lineItems, messageOf, Money, requestJson, sendFile, Status } from "./ui";
 
 const app:AppDefinition = definition;
 type PortalCommand = "accept" | "waiver" | "message" | "cancel";
@@ -21,18 +21,27 @@ export function PublicPortal({token}:{token:string}) {
   const [busy,setBusy] = useState(false);
   const [command,setCommand] = useState<PortalCommand|null>(null);
   const [formText,setFormText] = useState("");
-  const [autoCharge,setAutoCharge]=useState(false);
+  const [autoCharge,setAutoCharge] = useState<(BalanceConsent & {recordId:string})|null>(null);
   const [checkout,setCheckout] = useState<Checkout|null>(null);
   const route = "portal?token="+encodeURIComponent(token);
+  const updateView = useCallback((next:PortalView) => {
+    setView(next);
+    const offer = next.autoBalance;
+    setAutoCharge((previous) => offer?.offer && previous?.recordId===next.id &&
+      previous.amount===offer.amount && previous.due===offer.due ? previous : null);
+  },[]);
   useEffect(() => {
     let active = true;
-    requestJson<PortalView>(route).then((value) => {if(active)setView(value);})
+    requestJson<PortalView>(route).then((value) => {if(active)updateView(value);})
       .catch((error) => {if(active)setError(messageOf(error));})
       .finally(() => {if(active)setLoading(false);});
     return () => {active = false;};
-  },[route]);
+  },[route,updateView]);
 
   const record = view;
+  const balanceOffer = record?.autoBalance;
+  const balanceSelected = balanceOffer?.offer && autoCharge?.recordId===record?.id &&
+    autoCharge?.amount===balanceOffer.amount && autoCharge?.due===balanceOffer.due;
   const entity = app.entities.find((entry) => entry.key === record?.kind);
   const zone = stringValue(record?.data.timezone) || "America/Los_Angeles";
   const lines = lineItems(record?.data.line_items);
@@ -41,18 +50,27 @@ export function PublicPortal({token}:{token:string}) {
     setBusy(true);setError("");setNotice("");
     try {
       const result = await requestJson<{message:string}>("portal",{token,command,text:formText});
-      setView(await requestJson<PortalView>(route));
+      updateView(await requestJson<PortalView>(route));
       setNotice(result.message);setCommand(null);setFormText("");
     } catch(error) { setError(messageOf(error)); }
     finally {setBusy(false);}
   }
   async function startPayment(purpose:PaymentPurpose) {
     setBusy(true);setError("");setNotice("");
+    const saveMethod = purpose==="deposit" && balanceSelected===true;
     try {
-      const result = await requestJson<Checkout>("payments/start",{token,purpose,saveMethod:purpose==="deposit"&&autoCharge});
+      const balanceConsent = saveMethod && autoCharge ? {amount:autoCharge.amount,due:autoCharge.due} : undefined;
+      const result = await requestJson<Checkout>("payments/start",{token,purpose,saveMethod,balanceConsent});
       if (result.url) window.location.assign(result.url);
       else setCheckout(result);
-    } catch(error) { setError(messageOf(error)); }
+    } catch(error) {
+      setError(messageOf(error));
+      if (saveMethod && error instanceof ApiError && error.status===409) {
+        setAutoCharge(null);
+        const updated = await requestJson<PortalView>(route).catch(() => null);
+        if (updated) updateView(updated);
+      }
+    }
     finally {setBusy(false);}
   }
   async function completePayment() {
@@ -60,7 +78,7 @@ export function PublicPortal({token}:{token:string}) {
     setBusy(true);setError("");
     try {
       const result = await requestJson<{result:string}>("payments/demo",{token,payment:checkout.payment});
-      setView(await requestJson<PortalView>(route));
+      updateView(await requestJson<PortalView>(route));
       setNotice(["paid","duplicate","already_processed"].includes(result.result)
         ? "Test payment recorded. No money was collected." : "Test payment requires review.");
       setCheckout(null);
@@ -128,18 +146,20 @@ export function PublicPortal({token}:{token:string}) {
         {record.signature ? <p className="notice">Accepted by {record.signature}.</p>:null}
         {record.status === "waitlisted" ? <p className="notice">You’re on the waitlist. The operator can move you into a spot when one opens.</p>:null}
       </article>
-      {record.participants?.length && ["pending","confirmed"].includes(record.status)?
-        <TourParticipantWaivers token={token} slots={record.participants} refresh={async()=>setView(await requestJson<PortalView>(route))}/>:null}
-      {record.autoBalance?.offer && record.autoBalance.due?<label className="panel feed-item toggle-line panel-gap">
-        <input type="checkbox" checked={autoCharge} onChange={event=>setAutoCharge(event.target.checked)}/>
-        <span>Use this card for one automatic balance payment of up to {Money(record.autoBalance.amount)} on {
-          displayDate(record.autoBalance.due,zone)}.
+      {record.waiverConsent && record.participants?.length && ["pending","confirmed"].includes(record.status)?
+        <TourParticipantWaivers token={token} consent={record.waiverConsent} slots={record.participants}
+          refresh={async()=>updateView(await requestJson<PortalView>(route))}/>:null}
+      {balanceOffer?.offer && balanceOffer.due?<label className="panel feed-item toggle-line panel-gap">
+        <input type="checkbox" checked={balanceSelected===true} disabled={busy} onChange={(event)=>setAutoCharge(event.target.checked
+          ? {recordId:record.id,amount:balanceOffer.amount,due:balanceOffer.due} : null)}/>
+        <span>Use this card for one automatic balance payment of up to {Money(balanceOffer.amount)} on {
+          displayDate(balanceOffer.due,zone)}.
           <small>You can turn this off from this booking page before the charge starts.</small></span>
       </label>:null}
       {record.autoBalance?.state && ["awaiting_deposit","ready"].includes(record.autoBalance.state)?<button type="button" className="button subtle small"
         disabled={busy} onClick={async()=>{
           setBusy(true);setError("");
-          try{await requestJson("tour/auto-balance/cancel",{token});setAutoCharge(false);setView(await requestJson<PortalView>(route));}
+          try{await requestJson("tour/auto-balance/cancel",{token});setAutoCharge(null);updateView(await requestJson<PortalView>(route));}
           catch(error){setError(messageOf(error));}finally{setBusy(false);}
         }}>Turn off automatic balance payment</button>:null}
       <div className="actions portal-actions">

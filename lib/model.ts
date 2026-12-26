@@ -215,11 +215,14 @@ export type PortalView = {
   canCancel: boolean;
   canMessage: boolean;
   canWaive: boolean;
+  waiverConsent?: string;
   autoBalance?:{state:string|null;offer:boolean;amount:number;due:string};
   participants?:{position:number;participant:string|null;signer:string|null;signedAt:string|null}[];
   signature?: string;
   payments: { purpose: PaymentPurpose; label: string; amount: number }[];
 };
+
+export type BalanceConsent = {amount:number;due:string};
 
 export const closedStates = new Set(["archived","cancelled","void","expired","refunded","declined","ended"]);
 export const operatorRoles = new Set<Role>(["owner","manager","staff"]);

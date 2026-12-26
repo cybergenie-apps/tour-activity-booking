@@ -118,6 +118,10 @@ Mark an activity as published and enter a destination, itinerary and accessible 
 
 Configure fixed or percentage deposits on an activity and specify when the balance is due. If enabled, guests can choose **Pay later** and reserve capacity while the booking remains unpaid. Use the booking’s balance payment link or record an offline tender at the desk. An operator can enable automatic card reuse and offer it during deposit checkout. The guest must agree to the amount cap and charge date. The booking link includes an option to turn the charge off before it starts.
 
+Guests review updated terms before signing a changed waiver or agreeing to a changed automatic balance. A posted receipt reduces the amount still due. The automatic payment never exceeds the amount the guest approved, including when a receipt is reversed later. Resolve an active checkout before changing the booking price. If a Stripe payment settles for an earlier amount, it appears for reconciliation. Resolve existing allocations before changing a departure's equipment or guide pools.
+
+The upgrade withdraws older unused automatic-balance permissions because the previous version did not always capture the displayed limit. Guests can pay the balance manually. The app can check a known Stripe intent from an earlier attempt. Attempts with an unknown outcome stay in payment review until the installation operator can reconcile them.
+
 Guests can book multiple traveler types in one party. The booking link records each participant’s waiver separately, including the participant, signer and terms revision. Required signatures are checked at check-in. The manifest shows waiver completion for each party.
 
 Invite a guest to the matching contact through **Team access** for verified access to their bookings. If moves are enabled, the guest can move a matching-price booking to an available departure. Price changes remain requests for staff review.

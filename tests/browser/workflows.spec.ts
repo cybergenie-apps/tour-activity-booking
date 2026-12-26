@@ -393,6 +393,34 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
     await expect(guest).toHaveURL(/\/portal\//);
     await guest.getByRole("button",{name:"Sign waiver 1",exact:true}).click();
+    const token = new URL(guest.url()).pathname.split("/").at(-1)!;
+    const currentPortal = await guest.request.get("/api/portal",{params:{token}});
+    const {id:bookingId} = await currentPortal.json() as {id:string};
+    await signIn(page);
+    const workspace = await page.request.get("/api/workspace");
+    const {records} = await workspace.json() as {records:AppRecord[]};
+    const unsigned = records.find((row) => row.id===bookingId)!;
+    const termsUpdated = await page.request.post("/api/record",{data:{id:unsigned.id,kind:unsigned.kind,title:unsigned.title,
+      version:unsigned.version,data:{waiver_text:"Review the revised launch instructions before paddling."}}});
+    expect(termsUpdated.status()).toBe(200);
+    await guest.getByLabel("Participant 1 name",{exact:true}).fill("Avery Kayaker");
+    await guest.getByLabel("Your full name",{exact:true}).fill("Avery Kayaker");
+    await guest.getByLabel(/I agree to the waiver above/).check();
+    await guest.getByRole("button",{name:"Submit waiver",exact:true}).click();
+    await expect(guest.getByText("The waiver changed. Review the updated waiver before signing.",{exact:true})).toBeVisible();
+    await expect(guest.getByText("Review the revised launch instructions before paddling.",{exact:true})).toBeVisible();
+    await guest.getByRole("button",{name:"Sign waiver 1",exact:true}).click();
+    await guest.getByLabel(/I agree to the waiver above/).check();
+    const revised = await termsUpdated.json() as AppRecord;
+    const revisedAgain = await page.request.post("/api/record",{data:{id:revised.id,kind:revised.kind,title:revised.title,
+      version:revised.version,data:{waiver_text:"Review the waterfront safety briefing before paddling."}}});
+    expect(revisedAgain.status()).toBe(200);
+    await guest.getByRole("button",{name:"Request a change",exact:true}).click();
+    await guest.getByLabel("Message",{exact:true}).fill("Please confirm the launch location.");
+    await guest.getByRole("button",{name:"Send message",exact:true}).click();
+    await expect(guest.getByText("Review the waterfront safety briefing before paddling.",{exact:true})).toBeVisible();
+    await expect(guest.getByLabel(/I agree to the waiver above/)).toHaveCount(0);
+    await guest.getByRole("button",{name:"Sign waiver 1",exact:true}).click();
     await guest.screenshot({path:"artifacts/guest-waiver.png",animations:"disabled",fullPage:true});
     await guest.getByLabel("Participant 1 name",{exact:true}).fill("Avery Kayaker");
     await guest.getByLabel("Your full name",{exact:true}).fill("Avery Kayaker");
@@ -409,7 +437,6 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await expect(guest.getByRole("radio",{name:/Evening Harbor Kayak.*Sold out/})).toBeDisabled();
     await expect(guest.getByRole("radio",{name:/Weekend Harbor Kayak/})).toBeEnabled();
     await guest.screenshot({path:"artifacts/departure-availability.png",animations:"disabled",fullPage:true});
-    await signIn(page);
     await chooseRow(page,"reservation","Booking · Evening Harbor Kayak");
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("checked_in");
     const booking = await save(page,"Save changes");
@@ -494,7 +521,8 @@ test("staff can run and export an operational report",async ({page})=>{
 });
 
 testWithGuest("a consented deposit and one signed automatic balance settle exactly once",async ({page,guest})=>{
-  const { admin }=await import("../../lib/database");
+  const { admin,first,integrationsMode,must }=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
   const db=admin();
   if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
     throw new Error("This payment test requires disposable local Supabase.");
@@ -513,9 +541,27 @@ testWithGuest("a consented deposit and one signed automatic balance settle exact
   expect(booking.ok(),await booking.text()).toBeTruthy();
   const {id,portal}=await booking.json();
   await guest.goto(portal);
-  await expect(guest.getByRole("checkbox",{name:/automatic balance payment/})).toBeVisible();
+  const consent = guest.getByRole("checkbox",{name:/automatic balance payment/});
+  await expect(consent).toBeVisible();
   await guest.screenshot({path:"artifacts/tour-balance.png",animations:"disabled",fullPage:true});
-  await guest.getByRole("checkbox",{name:/automatic balance payment/}).check();
+  await consent.check();
+  const before = first(must(await db.from("app_records").select("data,version").eq("id",id).single()));
+  must(await db.from("app_records").update({version:before.version+1,
+    data:{...before.data,balance_due_at:new Date(Date.now()-60000).toISOString()}}).eq("id",id));
+  await guest.getByRole("button",{name:/^Pay booking deposit/}).click();
+  await expect(guest.getByText("The automatic balance terms changed. Review the updated amount and date before agreeing.",{exact:true})).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  expect(must(await db.from("app_tour_balance_authority").select("state").eq("reservation_id",id).maybeSingle())).toBeNull();
+  await consent.check();
+  const revised = first(must(await db.from("app_records").select("data,version").eq("id",id).single()));
+  must(await db.from("app_records").update({version:revised.version+1,
+    data:{...revised.data,balance_due_at:new Date(Date.now()-120000).toISOString()}}).eq("id",id));
+  await guest.getByRole("button",{name:"Request a change",exact:true}).click();
+  await guest.getByLabel("Message",{exact:true}).fill("Please confirm the payment date.");
+  await guest.getByRole("button",{name:"Send message",exact:true}).click();
+  await expect(guest.getByText("Your message was shared.",{exact:true})).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  await consent.check();
   await pay(guest,/^Pay booking deposit/);
   const authority=await db.from("app_tour_balance_authority").update({state:"ready",provider_customer:"cus_synthetic",provider_method:"pm_synthetic"})
     .eq("reservation_id",id).eq("state","awaiting_deposit").select("reservation_id").single();

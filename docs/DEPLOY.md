@@ -55,6 +55,8 @@ Import a repository owned by your personal account, or deploy a source copy with
 
 For a first install, create a new Supabase project. The migration files in `supabase/migrations/` set up the app schema, private file storage, and access policies. Use a separate project for any preview with persistent data.
 
+When upgrading an existing installation with automatic balance payments enabled, pause scheduled processing and let active worker requests finish before applying the consent migration. Resume scheduled processing after the new app version is running. Review any unresolved earlier attempts in the payment and provider history.
+
 1. From the repository root, run `npm ci` to install the pinned Supabase CLI. Authenticate with `npm exec supabase -- login`. For unattended setup, supply `SUPABASE_ACCESS_TOKEN` through the operator's secret store instead. Use the exact project reference from the Supabase dashboard and disable user self-signup in that project's Auth settings.
 
    ```sh

@@ -1,22 +1,30 @@
 import Stripe from "stripe";
 import { admin,integrationsMode,must } from "./database";
 import { portalRecord } from "./intake";
-import { numberValue,stringValue,type AppRecord } from "./model";
+import { numberValue,stringValue,type AppRecord,type BalanceConsent } from "./model";
 import { messageContact,queueMessage } from "./messages";
-import { recordById } from "./records";
+import { entityFor,recordById } from "./records";
+import { allowedPayments } from "./payment-rules";
 import { AppError } from "./validation";
 
 export function tourAutoEnabled() {
   const mode=integrationsMode();
   return mode==="demo" || mode==="live" && process.env.TOUR_AUTO_CHARGE_ENABLED==="true";
 }
+export function tourBalanceOffer(row:AppRecord):BalanceConsent|null {
+  if (row.kind!=="reservation" || row.data.auto_balance_offer!==true || !tourAutoEnabled()) return null;
+  const deposit = allowedPayments(entityFor(row.kind),row).find((rule) => rule.purpose==="deposit");
+  const due = stringValue(row.data.balance_due_at);
+  const amount = deposit ? row.amount_cents-numberValue(row.data.paid_cents)-deposit.amount : 0;
+  return amount>0 && due ? {amount,due} : null;
+}
+
 export async function autoBalanceView(row:AppRecord) {
   if(row.kind!=="reservation")return undefined;
   const authority=must(await admin().from("app_tour_balance_authority").select("state").eq("reservation_id",row.id).maybeSingle());
-  const offer=tourAutoEnabled() && row.status==="pending" && row.data.auto_balance_offer===true;
+  const offer=tourBalanceOffer(row);
   if(!authority&&!offer)return undefined;
-  return {state:authority?.state??null,offer,amount:Math.max(0,row.amount_cents-numberValue(row.data.booking_deposit)),
-    due:stringValue(row.data.balance_due_at)};
+  return {state:authority?.state??null,offer:!!offer,amount:offer?.amount??0,due:offer?.due??""};
 }
 export async function cancelAutoBalance(token:string) {
   const db=admin();
