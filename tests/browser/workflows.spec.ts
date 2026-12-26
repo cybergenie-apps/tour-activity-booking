@@ -100,14 +100,26 @@ test("a manager with a location uses the workspace within that location",async (
   const { admin, integrationsMode, must } = await import("../../lib/database");
   expect(integrationsMode()).toBe("demo");
   const db = admin();
+  const foreignActivity=randomUUID(),sharedActivity=randomUUID(),foreignOption=randomUUID(),sharedOption=randomUUID();
   must(await db.from("app_profiles").update({role:"manager"}).eq("id",fixture.staff));
   try {
+    must(await db.from("app_records").insert([
+      {id:foreignActivity,kind:"activity",status:"active",title:"Synthetic North activity",location_id:fixture.ids.remote},
+      {id:sharedActivity,kind:"activity",status:"active",title:"Synthetic shared activity",location_id:null},
+    ]));
+    must(await db.from("app_records").insert([
+      {id:foreignOption,kind:"addon",status:"active",title:"Synthetic North option",data:{activity:foreignActivity,amount:900}},
+      {id:sharedOption,kind:"addon",status:"active",title:"Synthetic shared option",data:{activity:sharedActivity,amount:800}},
+    ]));
     await signIn(page,fixture.scopedEmail);
     const workspace = await page.request.get("/api/workspace");
     expect(workspace.ok()).toBeTruthy();
-    const {records} = await workspace.json() as {records:AppRecord[]};
+    const {records,sharedReferences} = await workspace.json() as {records:AppRecord[];sharedReferences:{id:string}[]};
     expect(records.some((row)=>row.id===fixture.ids.site)).toBeTruthy();
     expect(records.some((row)=>row.id===fixture.ids.remote)).toBeFalsy();
+    expect([...records,...sharedReferences].some(row=>row.id===foreignOption)).toBeFalsy();
+    expect(sharedReferences.some(row=>row.id===sharedOption)).toBeTruthy();
+    expect((await page.request.get("/api/record",{params:{id:foreignOption}})).status()).toBe(404);
 
     const local = await page.request.get("/api/record",{params:{id:fixture.ids.site}});
     expect(local.ok()).toBeTruthy();
@@ -137,6 +149,8 @@ test("a manager with a location uses the workspace within that location",async (
     await expect(page.getByRole("option",{name:"All locations"})).toHaveCount(0);
     await page.screenshot({path:"artifacts/scoped-team-access.png",animations:"disabled",fullPage:true});
   } finally {
+    must(await db.from("app_records").delete().in("id",[foreignOption,sharedOption]));
+    must(await db.from("app_records").delete().in("id",[foreignActivity,sharedActivity]));
     must(await db.from("app_profiles").update({role:"staff"}).eq("id",fixture.staff));
   }
 });

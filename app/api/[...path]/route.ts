@@ -38,9 +38,9 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse({ok:true});
     case "workspace": {
       const profile = await actor();
-      const sharedChoices = isOperator(profile) && scopedLocation(profile)
-        ? admin().from("app_records").select("id,title,kind,amount_cents").in("kind",sharedReferenceKinds)
-          .eq("status","active").is("location_id",null).order("title").then(must)
+      const location = scopedLocation(profile);
+      const sharedChoices = isOperator(profile) && location
+        ? admin().rpc("app_shared_reference_choices",{p_location:location,p_kinds:sharedReferenceKinds}).then(must)
         : [];
       const [records,team,sharedReferences] = await Promise.all([listWorkspace(profile),teamDirectory(profile),sharedChoices]);
       const seats=isOperator(profile)?await departureSeats(admin(),records.filter(row=>row.kind==="departure"&&row.status==="open")
