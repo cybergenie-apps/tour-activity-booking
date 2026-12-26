@@ -12,7 +12,7 @@ import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/l
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
-import { isOperator,paymentPurposes, type Profile } from "@/lib/model";
+import { scopedLocation,sharedReferenceKinds,isOperator,paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
@@ -37,10 +37,14 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse({ok:true});
     case "workspace": {
       const profile = await actor();
-      const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
+      const sharedChoices = isOperator(profile) && scopedLocation(profile)
+        ? admin().from("app_records").select("id,title,kind,amount_cents").in("kind",sharedReferenceKinds)
+          .eq("status","active").is("location_id",null).order("title").then(must)
+        : [];
+      const [records,team,sharedReferences] = await Promise.all([listWorkspace(profile),teamDirectory(profile),sharedChoices]);
       const seats=isOperator(profile)?await departureSeats(admin(),records.filter(row=>row.kind==="departure"&&row.status==="open")
         .map(row=>row.id)):{};
-      return appResponse({profile,records,team,seats,zone:defaultZone,mode:integrationsMode()});
+      return appResponse({profile,records,team,sharedReferences,seats,zone:defaultZone,mode:integrationsMode()});
     }
     case "tour/guest/move": return appResponse(await guestMoveChoices(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
@@ -215,6 +219,7 @@ async function handlePost(request:Request, path:string[]) {
     }
     case "outbox/run": {
       assertOperator(profile);
+      if (scopedLocation(profile)) throw new AppError("An operator with access to all locations can process the queue.",403,"ACCESS");
       if (integrationsMode() !== "demo") throw new AppError("Scheduled processing is configured on the host.",403);
       return appResponse({...await processScheduledRecords(),...await processMessages()});
     }

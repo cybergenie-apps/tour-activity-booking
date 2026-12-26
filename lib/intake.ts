@@ -5,7 +5,7 @@ import { bookingQuestions,validateBookingAnswers } from "./booking-questions";
 import { acceptsTourBooking } from "./booking-window";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
-import { labelFor, numberValue, stringValue } from "./model";
+import { availableAtLocation, labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
 import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
@@ -31,7 +31,7 @@ function publicRow(row: AppRecord, mode: Intake) {
     (!mode.futureOnly || !!row.starts_at && Date.parse(row.starts_at) > Date.now());
 }
 
-export async function publicCatalog() {
+export async function publicCatalog(departureLocation?:string|null) {
   const db = admin();
   const catalog: Record<string,PublicOffer[]> = {};
   for (const mode of definition.intake) {
@@ -39,6 +39,9 @@ export async function publicCatalog() {
     let query = db.from("app_records").select("*").eq("kind",mode.catalog).eq("data->>public","true")
       .in("status",["open","active"]).order("starts_at",{ascending:true,nullsFirst:false}).limit(250);
     if (mode.futureOnly) query = query.gt("starts_at",new Date().toISOString());
+    if (mode.catalog === "departure" && departureLocation !== undefined) {
+      query = departureLocation ? query.eq("location_id",departureLocation) : query.is("location_id",null);
+    }
     const rows = must(await query) as AppRecord[];
     const counts = mode.catalog==="departure" ? await departureSeats(db,rows.map(row=>row.id)) : {};
     const activityIds = [...new Set(rows.map(row=>stringValue(row.data.activity)).filter(Boolean))];
@@ -55,17 +58,17 @@ export async function publicCatalog() {
       available:counts[row.id],
       amount_cents:row.amount_cents,detail:{...Object.fromEntries(
         [...mode.catalogFields ?? [],"activity","timezone"].filter((key) => row.data[key] !== undefined).map((key) => [key,row.data[key]]),
-      ),pay_later:byActivity.get(stringValue(row.data.activity))?.data.allow_pay_later===true,
+      ),...(mode.catalog === "departure" ? {location_id:row.location_id} : {}),pay_later:byActivity.get(stringValue(row.data.activity))?.data.allow_pay_later===true,
         waitlist_available:byActivity.get(stringValue(row.data.activity))?.data.auto_waitlist===true,
         booking_question_schema:JSON.stringify(bookingQuestions(byActivity.get(stringValue(row.data.activity))?.data.booking_questions))},
     }));
   }
-  const options: {id:string; kind:string; activity:string; title:string; amount:number}[] = [];
+  const options: {id:string; kind:string; activity:string; title:string; amount:number; location_id:string|null}[] = [];
   if (definition.slug === "tour-booking") {
     const rows = must(await db.from("app_records").select("*").in("kind",["ticket_tier","addon"])
       .eq("status","active").eq("data->>public","true").limit(400)) as AppRecord[];
     options.push(...rows.map((row) => ({
-      id:row.id,kind:row.kind,title:row.title,activity:stringValue(row.data.activity),amount:row.amount_cents,
+      id:row.id,kind:row.kind,title:row.title,activity:stringValue(row.data.activity),amount:row.amount_cents,location_id:row.location_id,
     })));
   }
   return {catalog,options};
@@ -145,7 +148,8 @@ export async function submitIntake(input: IntakeInput) {
       .filter((item): item is string => typeof item === "string" && item.length > 0);
     for (const id of optionIds) {
       const item = await recordById(db,id);
-      if (item.status !== "active" || item.data.public !== true || item.data.activity !== activity.id) {
+      if (item.status !== "active" || item.data.public !== true || item.data.activity !== activity.id ||
+        !availableAtLocation(offer.location_id,item.location_id)) {
         throw new AppError("A selected ticket or add-on is unavailable.");
       }
     }

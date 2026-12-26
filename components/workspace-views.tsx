@@ -3,7 +3,7 @@
 import { useState, type FormEvent } from "react";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, AppRecord, Profile } from "@/lib/model";
-import { closedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
+import { scopedLocation, closedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { displayDate, Failure, Glyph, messageOf, Money, requestJson, Status } from "./ui";
 
 const app:AppDefinition = definition;
@@ -158,6 +158,8 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
   const [error,setError] = useState("");
   const [sent,setSent] = useState(false);
   const [role,setRole] = useState("staff");
+  const location = scopedLocation(profile);
+  const canInvite = profile.role === "owner" || profile.role === "manager";
   async function submit(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();setBusy(true);setError("");setSent(false);
     const form = new FormData(event.currentTarget);
@@ -178,7 +180,7 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
           <span className="record-mark">{person.name.slice(0,1)}</span><span><strong>{person.name}</strong><small>{labelFor(person.role)}</small></span>
         </div>)}</div>
       </section>
-      <form className="panel pad" onSubmit={submit}><h2>Invite a user</h2>
+      {canInvite?<form className="panel pad" onSubmit={submit}><h2>Invite a user</h2>
         {mode!=="live" ? <p className="notice">Email invitations become available with the configured Supabase mail setup.</p>:null}
         {error?<Failure>{error}</Failure>:null}{sent?<p className="notice" role="status">Invitation sent.</p>:null}
         <div className="form-grid">
@@ -190,12 +192,13 @@ export function Team({team,records,profile,mode,refresh}:{team:Profile[];records
           </select></label>
           {role==="customer"?<label className="field"><span>Customer record</span><select name="customer" required>
             <option value="">Choose a customer</option>{records.filter((row)=>row.kind==="customer").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
-          </select></label>:<label className="field"><span>Location access</span><select name="location">
-            <option value="">All locations</option>{records.filter((row)=>row.kind==="location").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
+          </select></label>:<label className="field"><span>Location access</span><select name="location" defaultValue={location ?? ""}>
+            {!location?<option value="">All locations</option>:null}
+            {records.filter((row)=>row.kind==="location").map((row)=><option key={row.id} value={row.id}>{row.title}</option>)}
           </select></label>}
         </div>
         <button className="button primary" disabled={busy||mode!=="live"} type="submit">Send invitation</button>
-      </form>
+      </form>:null}
     </div>
   </>;
 }

@@ -6,7 +6,7 @@ import { queueUpcomingTourReminders } from "./tour-reminders";
 import { processRollingSchedules } from "./rolling-schedules";
 import { admin, first, integrationsMode, must } from "./database";
 import type { AppRecord, Charge, EventRow, FileRow, MessageRow, Profile, RecordDraft } from "./model";
-import { canView, isOperator, stringValue } from "./model";
+import { scopedLocation, canView, isOperator, stringValue } from "./model";
 import { createPortalLink, portalRecord, portalView } from "./intake";
 import { assertManager, assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, draftSchema, fieldToDraft, parse } from "./validation";
@@ -41,8 +41,11 @@ export async function recordDetails(profile:Profile,id:string) {
 export async function teamDirectory(profile:Profile) {
   if (!isOperator(profile)) return [];
   const db = admin();
-  return must(await db.from("app_profiles").select("id,name,role,active,location_id").neq("role","customer")
-    .eq("active",true).order("name").limit(300)) as Profile[];
+  let query = db.from("app_profiles").select("id,name,role,active,location_id").neq("role","customer")
+    .eq("active",true).order("name").limit(300);
+  const location = scopedLocation(profile);
+  if (location) query = query.or("role.eq.owner,location_id.eq." + location + ",location_id.is.null");
+  return must(await query) as Profile[];
 }
 
 export async function inviteTeam(
@@ -50,11 +53,19 @@ export async function inviteTeam(
 ) {
   assertManager(profile);
   if (profile.role !== "owner" && input.role === "manager") throw new AppError("Only an owner can invite a manager.",403);
+  const scope = scopedLocation(profile);
+  if (scope && input.location && input.location !== scope) {
+    throw new AppError("You can invite people to your assigned location.",403,"ACCESS");
+  }
+  const location = scope ?? input.location;
   if (integrationsMode() !== "live") throw new AppError("Team invitations use your configured Supabase mail setup.",409);
   const db = admin();
-  if (input.location && (await recordById(db,input.location)).kind !== "location") throw new AppError("Choose a valid location.");
-  if (input.role === "customer" && (!input.customer || (await recordById(db,input.customer)).kind !== "customer")) {
-    throw new AppError("Choose the contact to link to this account.");
+  if (location && (await recordById(db,location)).kind !== "location") throw new AppError("Choose a valid location.");
+  if (input.role === "customer") {
+    if (!input.customer) throw new AppError("Choose the contact to link to this account.");
+    const contact = await recordById(db,input.customer);
+    assertReader(profile,contact);
+    if (contact.kind !== "customer") throw new AppError("Choose the contact to link to this account.");
   }
   const url = process.env.APP_URL;
   if (!url) throw new AppError("Configure APP_URL before inviting team members.",503);
@@ -62,7 +73,7 @@ export async function inviteTeam(
     data:{display_name:input.name}});
   if (result.error || !result.data.user) throw new AppError("Supabase could not invite this address. Check the project’s auth settings.",502);
   must(await db.from("app_profiles").insert({id:result.data.user.id,name:input.name,role:input.role,
-    location_id:input.location ?? null,customer_id:input.role === "customer" ? input.customer : null}));
+    location_id:location ?? null,customer_id:input.role === "customer" ? input.customer : null}));
   return {status:"invited"};
 }
 
@@ -119,11 +130,10 @@ export async function exportRecords(kind:string,profile:Profile) {
   const lines = [["title","status",...columns].map(csvCell).join(",")];
   for (let index=0;index<10000;index+=500) {
     let query = db.from("app_records").select("*").eq("kind",kind).order("id").range(index,index+499);
-    if (profile.role === "staff" && profile.location_id) {
-      query = query.or("location_id.eq."+profile.location_id+",id.eq."+profile.location_id);
-    }
+    const location = scopedLocation(profile);
+    if (location) query = query.or("location_id.eq." + location + ",id.eq." + location);
     const records = must(await query) as AppRecord[];
-    for (const row of records.filter((record) => canView(profile,record) || record.id === profile.location_id)) {
+    for (const row of records.filter((record) => canView(profile,record))) {
       lines.push([row.title,row.status,...entity.fields.map((field) => fieldToDraft(field,row.data[field.key]))].map(csvCell).join(","));
     }
     if (records.length < 500) break;

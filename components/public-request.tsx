@@ -5,14 +5,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { definition } from "@/lib/definition";
 import type { AppDefinition, Intake, PublicOffer } from "@/lib/model";
-import { stringValue } from "@/lib/model";
+import { availableAtLocation, stringValue } from "@/lib/model";
 import { savedQuestions } from "@/lib/booking-questions";
 import { ApiError, defaultValue, displayDate, Failure, FieldInput, Glyph, messageOf, Money, requestJson, sendFile } from "./ui";
 
 const app:AppDefinition = definition;
 type CatalogResponse = {
   catalog:Record<string,PublicOffer[]>;
-  options:{id:string;kind:string;activity:string;title:string;amount:number}[];
+  options:{id:string;kind:string;activity:string;title:string;amount:number;location_id?:string|null}[];
 };
 
 export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initialMode?:string;initialOffer?:string;pass?:string;defaultZone:string}) {
@@ -48,7 +48,8 @@ export function PublicRequest({initialMode,initialOffer,pass,defaultZone}:{initi
   const timezone = stringValue(selected?.detail.timezone) || defaultZone;
   const soldOut = selected?.available === 0 && selected.detail.waitlist_available!==true;
   const fields = entity.fields.filter((field) => mode.fields.includes(field.key));
-  const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity)
+  const optionChoices = (kind:string) => (catalog?.options ?? []).filter((item) => item.kind === kind && item.activity === selected?.detail.activity &&
+    availableAtLocation(stringValue(selected?.detail.location_id) || null,item.location_id))
     .map((item) => ({id:item.id,title:item.title+" · "+Money(item.amount)}));
 
   async function submit(event:FormEvent) {

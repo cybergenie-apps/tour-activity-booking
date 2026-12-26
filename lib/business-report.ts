@@ -1,5 +1,5 @@
 import { admin,must } from "./database";
-import { stringValue,type Profile } from "./model";
+import { scopedLocation,stringValue,type Profile } from "./model";
 import { assertOperator,assertReader,defaultZone,recordById } from "./records";
 import { z } from "zod";
 import { AppError,parse,toInstant,uuid } from "./validation";
@@ -19,7 +19,11 @@ export async function businessReport(profile:Profile,query:URLSearchParams) {
     bucket:z.enum(["day","month"]).default("day")}),Object.fromEntries(query));
   if(params.through<params.from || Date.parse(params.through)-Date.parse(params.from)>366*86400000)
     throw new AppError("Choose a range of up to 367 calendar days.");
-  const scope=profile.role==="staff" && profile.location_id ? profile.location_id : params.location;
+  const locationScope=scopedLocation(profile);
+  if (locationScope && params.location && params.location!==locationScope) {
+    throw new AppError("Choose your assigned location.",403,"ACCESS");
+  }
+  const scope=locationScope ?? params.location;
   const db=admin();
   let zone=defaultZone;
   if(scope) {
@@ -39,7 +43,7 @@ export async function businessReport(profile:Profile,query:URLSearchParams) {
   const coupons=new Map<string,number>();
   const filter=params.detail.trim().toLowerCase();
   for(let offset=0;;offset+=500) {
-    const facts=must(await db.rpc("app_tour_report_rows",{p_location:scope||null,p_from:from,p_through:through,p_cash:reportCash})
+    const facts=must(await db.rpc("app_tour_report_rows",{p_location:scope||null,p_from:from,p_through:through,p_cash:reportCash,p_scope:locationScope})
       .range(offset,offset+499)) as Fact[];
     for(const fact of facts) {
       if(filter && ![fact.trip,fact.destination].some(value=>value.toLowerCase().includes(filter)))continue;

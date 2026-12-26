@@ -24,6 +24,41 @@ assert.equal(auth.error,null,"A synthetic customer can use Supabase Auth.");
 assert.equal((await staff.auth.signInWithPassword({email:fixture.scopedEmail,password:fixture.password})).error,null);
 assert.deepEqual(must(await guest.from("app_records").select("id")),[],"Customers use the filtered API, not raw sensitive records.");
 assert.deepEqual(must(await staff.from("app_records").select("id").eq("id",fixture.ids.remote)),[]);
+const scopedUser = (await staff.auth.getUser()).data.user;
+assert.ok(scopedUser);
+const remoteSite = first(must(await db.from("app_records").select("location_id").eq("id",fixture.ids.remote).single()));
+try {
+  must(await db.from("app_profiles").update({role:"manager"}).eq("id",scopedUser.id));
+  must(await db.from("app_records").update({location_id:fixture.ids.site}).eq("id",fixture.ids.remote));
+  const visibleLocations = must(await staff.from("app_records").select("id")
+    .in("id",[fixture.ids.site,fixture.ids.remote]));
+  assert.deepEqual(visibleLocations,[{id:fixture.ids.site}],"A location uses its own ID even when a legacy row stored a parent location.");
+
+  const recordId = randomUUID();
+  const paymentId = randomUUID();
+  must(await db.from("app_records").insert({id:recordId,kind:"reservation",title:"Scoped cash receipt",status:"confirmed",
+    location_id:fixture.ids.site,amount_cents:2000}));
+  try {
+    const paid = first(must(await db.rpc("app_record_offline_payment",{
+      p_actor:scopedUser.id,p_record:recordId,p_key:paymentId,p_amount:500,p_tender:"cash",p_note:"",
+      p_received:new Date().toISOString(),p_purpose:"booking",p_target:null,
+    })) as AppRecord | AppRecord[]);
+    assert.equal(paid.data.paid_cents,500);
+    must(await db.from("app_records").update({location_id:fixture.ids.remote}).eq("id",recordId));
+    const reversed = await db.rpc("app_reverse_offline_payment",{
+      p_actor:scopedUser.id,p_record:recordId,p_payment:paymentId,p_reason:"Synthetic test",
+    });
+    assert.match(reversed.error?.message ?? "",/manager with access to this location/);
+    const receipt = first(must(await db.from("app_payments").select("status").eq("id",paymentId).single()));
+    assert.equal(receipt.status,"paid");
+  } finally {
+    must(await db.from("app_payments").delete().eq("id",paymentId));
+    must(await db.from("app_records").delete().eq("id",recordId));
+  }
+} finally {
+  must(await db.from("app_records").update({location_id:remoteSite.location_id}).eq("id",fixture.ids.remote));
+  must(await db.from("app_profiles").update({role:"staff"}).eq("id",scopedUser.id));
+}
 assert.ok((await anon.from("app_records").select("id")).error,"Anonymous callers cannot read application records.");
 const unauthorized = await guest.rpc("app_save_record",{p_actor:null,p_row:{id:randomUUID(),kind:"job",title:"Guest write",status:"new"}});
 assert.ok(unauthorized.error,"Authenticated customers cannot directly invoke privileged mutation.");
