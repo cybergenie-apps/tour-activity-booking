@@ -5,9 +5,9 @@ import { bookingQuestions,validateBookingAnswers } from "./booking-questions";
 import { acceptsTourBooking } from "./booking-window";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
-import { availableAtLocation, labelFor, numberValue, stringValue } from "./model";
+import { availableAtLocation, guestFieldVisible, labelFor, numberValue, stringValue } from "./model";
 import { admin, first, must, type AdminClient } from "./database";
-import { assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
+import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
 
@@ -76,21 +76,36 @@ export async function publicCatalog(departureLocation?:string|null) {
 
 export async function portalRecord(db: AdminClient, token: string) {
   if (!/^[A-Za-z0-9_-]{32,128}$/.test(token)) throw new AppError("This link is missing or expired.",404,"NOT_FOUND");
-  const link = must(await db.from("app_portal_links").select("record_id").eq("token_hash",tokenHash(token))
-    .gt("expires_at",new Date().toISOString()).maybeSingle()) as {record_id:string}|null;
-  if (!link) throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
-  return recordById(db,link.record_id);
+  const link = must(await db.from("app_portal_links").select("guest_authority,record:app_records(*)")
+    .eq("token_hash",tokenHash(token)).gt("expires_at",new Date().toISOString()).maybeSingle()) as unknown as
+    {guest_authority:number;record:AppRecord|null}|null;
+  if (!link?.record || link.guest_authority !== link.record.guest_authority) {
+    throw new AppError("This link is missing or expired. Ask the business for a new link.",404,"NOT_FOUND");
+  }
+  return link.record;
 }
 
-export async function createPortalLink(profile: Profile, id: string) {
+export async function storePortalLink(db:AdminClient,row:AppRecord,token:string,expires:string) {
+  must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,
+    guest_authority:row.guest_authority,expires_at:expires}));
+}
+
+export async function createPortalLink(profile: Profile, id: string, expectedAuthority?:number) {
   const db = admin();
   const row = await recordById(db,id);
+  assertOperator(profile);
   assertReader(profile,row);
-  if (profile.role === "vendor") throw new AppError("A manager can share a customer link.",403,"ACCESS");
+  if (expectedAuthority !== undefined && expectedAuthority !== row.guest_authority) {
+    throw new AppError("The guest contact changed. Refresh the booking before creating a link.",409,"STALE");
+  }
+  if (row.data.intake_contact_state === "review") throw new AppError("Verify the guest contact before sharing a link.",409,"CONTACT");
+  if (!row.customer_id && ["reservation","enquiry","change_request"].includes(row.kind)) {
+    throw new AppError("Choose the guest contact before sharing a link.",409,"CONTACT");
+  }
   if (entityFor(row.kind).section !== "operations") throw new AppError("Choose a workflow record to share.");
   const token = newToken();
   const expires = new Date(Date.now() + 30*86400000).toISOString();
-  must(await db.from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,expires_at:expires}));
+  await storePortalLink(db,row,token,expires);
   return {url:"/portal/" + token,expires};
 }
 
@@ -203,15 +218,15 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
       p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
     })) as AppRecord | AppRecord[]);
   };
-  let row: AppRecord;
   try {
-    row = await run(status);
+    await run(status);
   } catch (error) {
     if (mode.waitlist && allowWaitlist && input.waitlist && error instanceof AppError && error.code === "CAPACITY") {
-      row = await run("waitlisted");
+      await run("waitlisted");
     } else throw error;
   }
-  return {portal:"/portal/"+token,status:row.status,id:row.id};
+  const record = await portalRecord(db,token);
+  return {portal:"/portal/"+token,status:record.status,id:record.id,record};
 }
 
 export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {
@@ -219,6 +234,7 @@ export async function portalView(db: AdminClient, row: AppRecord): Promise<Porta
   const expired = row.hold_until && Date.parse(row.hold_until) <= Date.now();
   const data: RecordData = {};
   for (const key of entity.expose ?? []) {
+    if (!guestFieldVisible(row,key)) continue;
     let value = row.data[key];
     const field = entity.fields.find((item) => item.key === key);
     if (field?.type === "reference" && typeof value === "string") {
@@ -258,13 +274,9 @@ export async function portalAction(token: string, command: "accept"|"cancel"|"me
   const entity = entityFor(row.kind);
   const view = await portalView(db,row);
   if (command === "message" && view.canMessage && text.trim()) {
-    if (row.kind === "reservation") {
-      const prepared = await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
-        data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}});
-      await writePrepared(db,prepared,undefined,{origin:"guest"});
-    } else {
-      must(await db.from("app_events").insert({record_id:row.id,type:"guest_message",detail:{message:text}}));
-    }
+    const request = row.kind === "reservation" ? await prepareRecord(db,{kind:"change_request",title:"Guest change · " + row.title.slice(0,150),
+      data:{reservation:row.id,customer:row.customer_id,location:row.location_id,details:text}}) : null;
+    must(await db.rpc("app_add_guest_message",{p_record:row.id,p_authority:row.guest_authority,p_text:text,p_request:request?.row ?? null}));
     return {message:"Your message was shared."};
   }
   if (command === "accept" && view.canAccept && text.trim()) {

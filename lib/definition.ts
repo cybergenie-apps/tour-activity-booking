@@ -19,7 +19,7 @@ export const definition: AppDefinition = {
       fields:[customer,location,ref("activity","Trip","activity",true),assignee,{...note("question","Question"),required:true},note("internal","Sales notes")],
       expose:["activity","question"],
       conversion:[{label:"Create booking",target:"reservation",when:["new","in_review","responded"],copy:{
-        customer:"customer",location:"location",guest_notes:"question"}}]},
+        customer:"customer",location:"location"}}]},
     {key:"schedule_rule",label:"Schedule rule",plural:"Schedule rules",
       description:"Publish a rolling schedule from a saved departure and skip blackout dates.",
       icon:"repeat",section:"configure",states:["paused","active","archived"],parent:"source",

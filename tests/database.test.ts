@@ -147,6 +147,30 @@ console.log("✓ Migrations, authentication, row access, and restricted RPCs");
 }
 
 {
+  const {queueMessage} = await import("../lib/messages");
+  const enquiry = first(must(await db.from("app_records").insert({kind:"enquiry",title:"Synthetic legacy notices",
+    status:"new",customer_id:fixture.ids.member,location_id:fixture.ids.site}).select("*").single())) as AppRecord;
+  const differentRecipient = randomUUID();
+  const sameRecipient = randomUUID();
+  const notice = (dedup:string) => ({channel:"email" as const,subject:"Synthetic reminder",body:"Synthetic reminder",dedup});
+  try {
+    must(await db.from("app_messages").insert([
+      {record_id:enquiry.id,channel:"email",recipient:"previous-guest@example.test",subject:"Legacy reminder",body:"Legacy reminder",
+        status:"sent",attempts:1,guest_authority:0,dedup_key:differentRecipient},
+      {record_id:enquiry.id,channel:"email",recipient:fixture.guestEmail,subject:"Legacy reminder",body:"Legacy reminder",
+        status:"retry",attempts:1,guest_authority:0,dedup_key:sameRecipient},
+    ]));
+    assert.equal((await queueMessage(enquiry,notice(differentRecipient))).status,"queued");
+    assert.equal((await queueMessage(enquiry,notice(differentRecipient))).status,"already_queued");
+    assert.equal((await queueMessage(enquiry,notice(sameRecipient))).status,"already_queued");
+  } finally {
+    must(await db.from("app_messages").delete().eq("record_id",enquiry.id));
+    must(await db.from("app_records").delete().eq("id",enquiry.id));
+  }
+  console.log("✓ Legacy notice deduplication follows the verified recipient");
+}
+
+{
   const phone = "+14155550116";
   const initialStop = "2026-11-27T10:00:00Z";
   const event = (active:boolean, occurredAt:string|null) => ({

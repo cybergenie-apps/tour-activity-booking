@@ -21,9 +21,7 @@ export async function autoBalanceView(row:AppRecord) {
 export async function cancelAutoBalance(token:string) {
   const db=admin();
   const row=await portalRecord(db,token);
-  const changed=must(await db.from("app_tour_balance_authority").update({state:"revoked",provider_customer:null,provider_method:null})
-    .eq("reservation_id",row.id).in("state",["awaiting_deposit","ready"]).select("state"));
-  if(!changed?.length)throw new AppError("This automatic charge is unavailable or already processing.",409);
+  must(await db.rpc("app_revoke_guest_balance",{p_record:row.id,p_authority:row.guest_authority}));
   return {status:"revoked"};
 }
 

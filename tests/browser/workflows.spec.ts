@@ -193,7 +193,15 @@ testWithGuest("intake keeps anonymous enquiries separate from a returning guest 
   expect((await page.request.get("/api/record",{params:{id:conversion.id}})).status()).toBe(404);
   await dialog(guest).getByRole("button",{name:"Close record"}).click();
   await chooseRow(guest,"enquiry",title);
+  const question = dialog(guest).getByLabel(/^Question/);
+  await question.fill("Synthetic draft question to keep separate.");
   await confirm.check();
+  const attemptedSave = guest.waitForResponse((response) => new URL(response.url()).pathname==="/api/record" &&
+    response.request().method()==="POST");
+  await dialog(guest).getByRole("button",{name:"Save changes",exact:true}).click();
+  expect((await attemptedSave).status()).toBe(409);
+  await expect(question).toHaveValue("Synthetic draft question to keep separate.");
+  await question.clear();
   const reconciled = await save(guest,"Save changes");
   expect(reconciled.data.intake_contact_state).toBe("confirmed");
   expect((await view()).status()).toBe(200);
@@ -201,6 +209,67 @@ testWithGuest("intake keeps anonymous enquiries separate from a returning guest 
     body:"Synthetic message",link:false}});
   expect(sms.status()).toBe(409);
   expect((await sms.json()).code).toBe("CONSENT");
+});
+
+testWithGuest("transferring a booking replaces its guest links and pending messages",async ({page,guest}) => {
+  const {admin,first,integrationsMode,must} = await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const {processMessages} = await import("../../lib/messages");
+  await signIn(page);
+  const created = await page.request.post("/api/record",{data:{kind:"reservation",title:"Synthetic guest transfer",status:"waitlisted",
+    data:{departure:fixture.ids.spare,quantity:1,guest_notes:"Synthetic first guest notes"}}});
+  expect(created.status()).toBe(201);
+  const unowned = await created.json() as AppRecord;
+  expect((await page.request.post("/api/share",{data:{id:unowned.id}})).status()).toBe(409);
+  const assigned = await page.request.post("/api/record",{data:{id:unowned.id,kind:unowned.kind,title:unowned.title,
+    version:unowned.version,data:{customer:fixture.ids.member}}});
+  expect(assigned.status()).toBe(200);
+  const assignedBooking = await assigned.json() as AppRecord;
+  const noted = await page.request.post("/api/record",{data:{id:assignedBooking.id,kind:assignedBooking.kind,title:assignedBooking.title,
+    version:assignedBooking.version,data:{guest_notes:"First guest's confirmed booking notes"}}});
+  expect(noted.status()).toBe(200);
+  const booking = await noted.json() as AppRecord;
+  const share = async () => {
+    const response = await page.request.post("/api/share",{data:{id:booking.id}});
+    expect(response.status()).toBe(200);
+    return (await response.json() as {url:string}).url.split("/").at(-1)!;
+  };
+  const view = (token:string) => guest.request.get("/api/portal",{params:{token}});
+  await page.goto("/workspace?record="+booking.id);
+  await expect(dialog(page).getByRole("heading",{name:booking.title})).toBeVisible();
+  const oldLink = (await openLink(page)).split("/").at(-1)!;
+  const oldView = await view(oldLink);
+  expect(oldView.status()).toBe(200);
+  expect((await oldView.json()).data.guest_notes).toBe("First guest's confirmed booking notes");
+  const subject = "Synthetic transfer notice";
+  const queueNotice = () => page.request.post("/api/message",{data:{id:booking.id,channel:"email",subject,body:"Synthetic update",
+    due:"2000-01-01T00:00:00.000Z"}});
+  expect((await queueNotice()).status()).toBe(201);
+  const db = admin();
+  const previousNotice = first(must(await db.from("app_messages").select("id,status").eq("record_id",booking.id).eq("subject",subject).single()));
+  expect(previousNotice.status).toBe("queued");
+  const lease = first(must(await db.rpc("app_claim_messages",{p_limit:1}))) as {id:string;attempts:number};
+  expect(lease.id).toBe(previousNotice.id);
+
+  await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
+  await dialog(page).getByLabel("Customer",{exact:true}).selectOption(fixture.ids.other);
+  const changed = await save(page,"Save changes");
+  await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+  await expect(dialog(page).getByLabel("Customer link",{exact:true})).toHaveCount(0);
+  expect((await view(oldLink)).status()).toBe(404);
+  const oldGuestAction = await guest.request.post("/api/portal",{data:{token:oldLink,command:"message",text:"Please send the meeting point."}});
+  expect(oldGuestAction.status()).toBe(404);
+  const newView = await view(await share());
+  expect(newView.status()).toBe(200);
+  expect((await newView.json()).data.guest_notes).toBeUndefined();
+  expect(must(await db.rpc("app_begin_message_delivery",{p_message:lease.id,p_attempt:lease.attempts}))).toBe(false);
+  const suppressed = first(must(await db.from("app_messages").select("status").eq("id",previousNotice.id).single()));
+  expect(suppressed.status).toBe("suppressed");
+  expect((await queueNotice()).status()).toBe(201);
+  await processMessages();
+  const currentNotice = first(must(await db.from("app_messages").select("recipient,status").eq("record_id",booking.id)
+    .eq("subject",subject).eq("guest_authority",changed.guest_authority).single()));
+  expect(currentNotice).toEqual({status:"simulated",recipient:fixture.otherEmail});
 });
 
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {

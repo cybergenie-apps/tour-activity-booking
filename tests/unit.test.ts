@@ -33,7 +33,7 @@ test("assigned team locations limit record access while global roles keep their 
   const booking:AppRecord = {
     id:"local-booking",kind:"reservation",title:"Local booking",status:"confirmed",data:{},
     customer_id:null,location_id:"north",assignee_id:"vendor",parent_id:null,starts_at:null,ends_at:null,
-    hold_until:null,amount_cents:0,version:1,created_at:"",updated_at:"",
+    hold_until:null,amount_cents:0,version:1,guest_authority:1,created_at:"",updated_at:"",
   };
   const otherLocation = {...booking,id:"other-booking",location_id:"south"};
   const ownLocation = {...booking,id:"north",kind:"location",location_id:null};

@@ -8,7 +8,7 @@ import { AppError,parse } from "./validation";
 export async function tourWaivers(db:AdminClient,booking:AppRecord) {
   if(booking.kind!=="reservation" || !booking.data.waiver_text) return [];
   const signatures=must(await db.from("app_tour_waivers").select("position,participant,signer,signed_at")
-    .eq("reservation_id",booking.id).order("position"))??[];
+    .eq("reservation_id",booking.id).eq("guest_authority",booking.guest_authority).order("position"))??[];
   const byPosition=new Map(signatures.map(signature=>[signature.position,signature]));
   return Array.from({length:numberValue(booking.data.quantity)},(_,offset)=>{
     const position=offset+1;

@@ -28,6 +28,7 @@ export type AppRecord = {
   hold_until: string | null;
   amount_cents: number;
   version: number;
+  guest_authority: number;
   created_at: string;
   updated_at: string;
 };
@@ -53,6 +54,7 @@ export type FileRow = { id: string; filename: string; mime: string; created_at: 
 export type MessageRow = {
   id: string;
   record_id: string;
+  guest_authority: number;
   channel: "email" | "sms";
   recipient: string;
   subject: string;
@@ -224,6 +226,11 @@ export const operatorRoles = new Set<Role>(["owner","manager","staff"]);
 
 export function isOperator(profile: Profile) {
   return operatorRoles.has(profile.role);
+}
+
+export function guestFieldVisible(record: AppRecord, key:string) {
+  const guestText = record.kind === "reservation" && key === "guest_notes" || record.kind === "enquiry" && key === "question";
+  return !guestText || (record.data.guest_content_authority ?? 1) === record.guest_authority;
 }
 
 export function stringValue(input: unknown) {

@@ -1,5 +1,5 @@
 import { admin, appOrigin, integrationsMode, must, type AdminClient } from "./database";
-import { newToken, tokenHash } from "./intake";
+import { newToken, storePortalLink } from "./intake";
 import type { AppRecord, MessageRow, Profile } from "./model";
 import { labelFor, stringValue } from "./model";
 import { assertOperator, assertReader, definition, recordById } from "./records";
@@ -27,12 +27,15 @@ export async function messageContact(db:AdminClient,row: AppRecord) {
 
 export async function queueMessage(
   row: AppRecord,
-  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;dedup?:string;expectedStart?:string;messageType?:MessageRow["message_type"];templateRevision?:string},
+  input: {channel:"email"|"sms";subject:string;body:string;due?:string;link?:boolean;guestAuthority?:number;dedup?:string;expectedStart?:string;messageType?:MessageRow["message_type"];templateRevision?:string},
   profile?:Profile,
 ) {
   if (profile) {
     assertOperator(profile);
     assertReader(profile,row);
+    if (input.guestAuthority !== undefined && input.guestAuthority !== row.guest_authority) {
+      throw new AppError("The guest contact changed. Refresh the booking before sending a message.",409,"STALE");
+    }
   }
   const db = admin();
   const contact = await messageContact(db,row);
@@ -45,9 +48,14 @@ export async function queueMessage(
     const blocked = must(await db.from("app_sms_opt_out").select("phone").eq("phone",phone).eq("active",true).maybeSingle());
     if (blocked) throw new AppError("This number opted out of SMS.",409,"CONSENT");
   }
-  if(input.dedup) {
-    const existing=must(await db.from("app_messages").select("id").eq("dedup_key",input.dedup).maybeSingle());
-    if(existing)return {status:"already_queued"};
+  let dedup = input.dedup && (row.guest_authority===1 ? input.dedup : input.dedup+":guest:"+row.guest_authority);
+  if(dedup) {
+    const existing=must(await db.from("app_messages").select("guest_authority,recipient").eq("dedup_key",dedup).maybeSingle());
+    if (existing?.guest_authority === 0 && existing.recipient !== recipient) {
+      dedup += ":current-guest";
+      const replacement=must(await db.from("app_messages").select("id").eq("dedup_key",dedup).maybeSingle());
+      if (replacement) return {status:"already_queued"};
+    } else if (existing) return {status:"already_queued"};
   }
   const token = input.link ? newToken() : null;
   let body = input.body;
@@ -59,15 +67,11 @@ export async function queueMessage(
     }
   }
   if (token) {
-    must(await db.from("app_portal_links").insert({
-      token_hash: tokenHash(token),
-      record_id: row.id,
-      expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
-    }));
+    await storePortalLink(db,row,token,new Date(Date.now() + 30 * 86400000).toISOString());
   }
-  const fields = {record_id:row.id,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
-    due_at:input.due ?? new Date().toISOString(),dedup_key:input.dedup ?? null,expected_start:input.expectedStart ?? null,message_type:input.messageType??null,template_revision:input.templateRevision??null};
-  if (input.dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
+  const fields = {record_id:row.id,guest_authority:row.guest_authority,channel:input.channel,recipient,subject:input.subject,body:body.slice(0,4000),
+    due_at:input.due ?? new Date().toISOString(),dedup_key:dedup ?? null,expected_start:input.expectedStart ?? null,message_type:input.messageType??null,template_revision:input.templateRevision??null};
+  if (dedup) must(await db.from("app_messages").upsert(fields,{onConflict:"dedup_key",ignoreDuplicates:true}));
   else must(await db.from("app_messages").insert(fields));
   return {status:"queued"};
 }
@@ -112,7 +116,9 @@ type Delivery = {
 async function deliver(job: MessageRow): Promise<Delivery | null> {
   const db = admin();
   const record = await recordById(db,job.record_id);
-  if (record.data.intake_contact_state === "review") return {status:"suppressed",id:null};
+  if (job.guest_authority !== record.guest_authority || record.data.intake_contact_state === "review") {
+    return {status:"suppressed",id:null};
+  }
   const contact = job.expected_start || job.channel === "sms" || record.data.intake_contact_state
     ? await messageContact(db,record) : null;
   if (record.data.intake_contact_state && (job.channel === "email" ? contact?.email : contact?.phone) !== job.recipient) {
@@ -146,12 +152,16 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
     }
   }
   const mode = integrationsMode();
-  if (mode === "demo") return {status:"simulated",id:"local-"+job.id};
+  async function beginDelivery(unconfirmedNote?:string) {
+    return must(await db.rpc("app_begin_message_delivery",{p_message:job.id,p_attempt:job.attempts,p_unconfirmed_note:unconfirmedNote ?? null}));
+  }
+  if (mode === "demo") return await beginDelivery() ? {status:"simulated",id:"local-"+job.id} : null;
   if (mode !== "live") return {status:"suppressed",id:null};
   if (job.channel === "email") {
     const key = process.env.RESEND_API_KEY;
     const from = process.env.RESEND_FROM;
     if (!key || !from) throw new AppError("Configure Resend before sending email.",503,"CONFIG");
+    if (!await beginDelivery()) return null;
     const response = await fetch("https://api.resend.com/emails",{
       method:"POST",headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json","Idempotency-Key":job.id},
       body:JSON.stringify({from,to:[job.recipient],subject:job.subject,text:job.body}),
@@ -164,10 +174,7 @@ async function deliver(job: MessageRow): Promise<Delivery | null> {
   const message = prepareTwilioSms(job);
   // Reserve the provider submission before sending. A network failure can leave
   // acceptance unknown, and a second submission could send a duplicate text.
-  const reserved = must(await db.from("app_messages").update({
-    status: "unconfirmed", leased_at: null, last_error: unconfirmedSmsNote,
-  }).eq("id", job.id).eq("status", "sending").eq("attempts", job.attempts).select("id").maybeSingle());
-  if (!reserved) return null;
+  if (!await beginDelivery(unconfirmedSmsNote)) return null;
   return { ...await submitTwilioSms(message), expectedStatus: "unconfirmed" };
 }
 

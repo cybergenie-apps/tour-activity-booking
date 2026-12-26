@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { admin,must } from "./database";
-import { newToken,publicCatalog,tokenHash } from "./intake";
+import { newToken,publicCatalog,storePortalLink } from "./intake";
 import { messageContact,queueMessage } from "./messages";
 import { numberValue,scopedLocation,stringValue,type AppRecord,type Profile } from "./model";
 import { assertReader,prepareRecord,recordById,writePrepared } from "./records";
@@ -16,8 +16,7 @@ async function guestBooking(profile:Profile,id:string) {
 export async function guestBookingLink(profile:Profile,id:string) {
   const row=await guestBooking(profile,id);
   const token=newToken();
-  must(await admin().from("app_portal_links").insert({token_hash:tokenHash(token),record_id:row.id,
-    expires_at:new Date(Date.now()+20*60000).toISOString()}));
+  await storePortalLink(admin(),row,token,new Date(Date.now()+20*60000).toISOString());
   return {url:"/portal/"+token};
 }
 async function moveContext(profile:Profile,id:string) {
@@ -42,11 +41,12 @@ export async function guestMoveChoices(profile:Profile,id:string) {
 export async function guestMove(profile:Profile,input:unknown) {
   const form=parse(z.object({id:uuid,departure:uuid,version:z.number().int().min(1)}),input);
   const {db,booking,activity,departure}=await moveContext(profile,form.id);
+  if (form.version!==booking.version) throw new AppError("This booking changed. Refresh before moving it.",409,"STALE");
   if(form.departure===booking.parent_id) return {status:"moved"};
   const destination=await recordById(db,form.departure);
   if(destination.kind!=="departure"||destination.status!=="open"||destination.data.public!==true||
     destination.data.activity!==activity.id||destination.location_id!==departure.location_id) throw new AppError("Choose an available departure on this trip.");
-  const prepared=await prepareRecord(db,{id:booking.id,kind:booking.kind,title:booking.title,version:form.version,data:{
+  const prepared=await prepareRecord(db,{id:booking.id,kind:booking.kind,title:booking.title,version:booking.version,data:{
     departure:destination.id,meeting:destination.data.meeting||"",location:destination.location_id,
   }},booking);
   if(prepared.row.amount_cents!==booking.amount_cents) throw new AppError("This date changes the price. Request an operator review.",409);

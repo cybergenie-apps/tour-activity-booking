@@ -148,8 +148,7 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data,await optionalActor());
-    const row = await recordById(admin(),saved.id);
+    const {record:row,...saved} = await submitIntake(data,await optionalActor());
     const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
     if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
     return appResponse(saved,201);
@@ -193,12 +192,13 @@ async function handlePost(request:Request, path:string[]) {
       return appResponse(visibleRecord(profile,row),body.id ? 200 : 201);
     }
     case "share": {
-      const body = parse(z.object({id:uuid}),input);
-      return appResponse(await shareRecord(profile,body.id));
+      const body = parse(z.object({id:uuid,guestAuthority:z.number().int().positive().optional()}),input);
+      return appResponse(await shareRecord(profile,body.id,body.guestAuthority));
     }
     case "message": {
       const body = parse(z.object({id:uuid,channel:z.enum(["sms","email"]),subject:z.string().trim().min(1).max(150),
-        body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional()}),input);
+        body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional(),
+        guestAuthority:z.number().int().positive().optional()}),input);
       const row = await recordById(admin(),body.id);
       return appResponse(await queueMessage(row,body,profile),201);
     }

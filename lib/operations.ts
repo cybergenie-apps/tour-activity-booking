@@ -244,6 +244,6 @@ export async function publishUpdates(row:AppRecord,previous:AppRecord|undefined)
   }
 }
 
-export async function shareRecord(profile:Profile,id:string) {
-  return createPortalLink(profile,id);
+export async function shareRecord(profile:Profile,id:string,expectedAuthority?:number) {
+  return createPortalLink(profile,id,expectedAuthority);
 }

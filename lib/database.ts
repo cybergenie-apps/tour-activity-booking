@@ -6,6 +6,7 @@ type Failure = { message: string; code?: string; details?: string };
 export function must<T>(result: {data:T; error:Failure|null}): T {
   const { data, error } = result;
   if (!error) return data;
+  if (error.message.startsWith("NOT_FOUND: ")) throw new AppError(error.message.slice(11),404,"NOT_FOUND");
   const match = /^(CAPACITY|STALE|SCHEDULE|HOLD_EXPIRED|CREDIT|PAYMENT|RATE_LIMIT):\s*(.*)/.exec(error.message);
   if (match) throw new AppError(match[2],match[1] === "RATE_LIMIT" ? 429 : 409,match[1]);
   if (error.code === "23505") throw new AppError("This operation already exists. Refresh and try again.",409,"DUPLICATE");
@@ -38,9 +39,9 @@ export type AdminClient = ReturnType<typeof admin>;
 
 export function appOrigin() {
   const configured = process.env.APP_URL;
-  if (!configured) throw new AppError("Set APP_URL to the deployed app origin.",503,"CONFIG");
+  if (!configured || !URL.canParse(configured)) throw new AppError("Set APP_URL to a valid app origin.",503,"CONFIG");
   const origin = new URL(configured);
-  if (origin.protocol !== "https:" && !["127.0.0.1","localhost","::1","[::1]"].includes(origin.hostname)) {
+  if (origin.protocol !== "https:" && !(origin.protocol === "http:" && ["127.0.0.1","localhost","::1","[::1]"].includes(origin.hostname))) {
     throw new AppError("The deployed app URL must use HTTPS.",503,"CONFIG");
   }
   return origin.origin;

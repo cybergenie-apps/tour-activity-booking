@@ -6,7 +6,7 @@ import { travelerLines } from "./traveler-pricing";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
-import { allowedStates, availableAtLocation, scopedLocation, sharedReferenceKinds, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
+import { allowedStates, availableAtLocation, scopedLocation, sharedReferenceKinds, canView, closedStates, guestFieldVisible, isOperator, numberValue, stringValue, valueArray } from "./model";
 import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
 import { bookingQuestions } from "./booking-questions";
 
@@ -43,7 +43,7 @@ export const vendorFields = new Set(["starts_at","ends_at","resolution"]);
 export const vendorStatuses = new Set(["scheduled","in_progress","completed"]);
 
 type Prepared = {
-  row: Omit<AppRecord,"created_at"|"updated_at">;
+  row: Omit<AppRecord,"created_at"|"updated_at"|"guest_authority">;
   resources: string[];
   quantity: number;
   credit: string | null;
@@ -157,6 +157,11 @@ export async function prepareRecord(
     if (subscription?.length) throw new AppError("Use the subscription controls for a Stripe-managed membership.",409,"PAYMENT");
   }
   const input: RecordDraft = { ...draft, data: { ...draft.data } };
+  if (previous) {
+    for (const key of ["guest_notes","question"]) {
+      if (!guestFieldVisible(previous,key) && !stringValue(input.data?.[key]).trim()) delete input.data?.[key];
+    }
+  }
   const profileLocation = profile ? scopedLocation(profile) : null;
   if (profileLocation && !previous && entity.fields.some((field) => field.key === "location") && !input.data?.location) {
     input.data = {...input.data, location:profileLocation};
@@ -238,6 +243,9 @@ export async function prepareRecord(
     const enquiry = await recordById(db,enquiryId);
     assertReader(profile,enquiry);
     if (enquiry.kind !== "enquiry") throw new AppError("Choose an enquiry to convert.");
+    if (customer && enquiry.customer_id === customer && guestFieldVisible(enquiry,"question") && !data.guest_notes) {
+      data.guest_notes = enquiry.data.question;
+    }
     if (enquiry.data.intake_contact_state && enquiry.customer_id !== customer) {
       data.intake_contact_state = "review";
     } else if (customer) {
@@ -260,6 +268,14 @@ export async function prepareRecord(
     } else if (customer !== previous.customer_id) data.intake_contact_state = "review";
   }
   if (entity.key === "change_request" && parent?.data.intake_contact_state === "review") data.intake_contact_state = "review";
+  const guestTextKey = entity.key === "reservation" ? "guest_notes" : entity.key === "enquiry" ? "question" : null;
+  if (profile && previous && guestTextKey && (customer !== previous.customer_id ||
+    previous.data.intake_contact_state === "review" && data.intake_contact_state === "confirmed")) {
+    const text = stringValue(draft.data?.[guestTextKey]).trim();
+    if (text && text !== stringValue(previous.data[guestTextKey]).trim()) {
+      throw new AppError("Save the guest change or confirmation before writing new guest text.",409,"CONTACT");
+    }
+  }
 
   const assignee = referenceId(data.assignee);
   if (assignee) {
@@ -406,13 +422,15 @@ export async function listWorkspace(profile: Profile) {
   return rows.filter((row) => canView(profile,row)).map((row) => visibleRecord(profile,row));
 }
 
-export function visibleRecord(profile: Profile,row:AppRecord):AppRecord {
+export function visibleRecord(profile: Profile,row:AppRecord):Omit<AppRecord,"guest_authority"> {
   if (isOperator(profile)) return row;
   const fields = profile.role === "vendor" ? new Set([
     ...entityFor(row.kind).expose ?? [],"entry_notes","availability","resolution","timezone",
   ]) : new Set([...entityFor(row.kind).expose ?? [],"payment_status","paid_cents","timezone"]);
   if (row.kind === "customer") fields.add("email");
-  return {...row, data:Object.fromEntries(Object.entries(row.data).filter(([key]) => fields.has(key)))};
+  const visible: Omit<AppRecord,"guest_authority"> & {guest_authority?:number} = {...row};
+  delete visible.guest_authority;
+  return {...visible, data:Object.fromEntries(Object.entries(row.data).filter(([key]) => fields.has(key) && guestFieldVisible(row,key)))};
 }
 
 export function draftFor(entity: Entity, kind: string, data: Record<string, FieldValue>, title: string): RecordDraft {
