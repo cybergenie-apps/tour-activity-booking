@@ -6,7 +6,7 @@ import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
+  ids:Record<string,string>;vendor:string;staff:string;ownerEmail:string;vendorEmail:string;guestEmail:string;scopedEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
@@ -94,6 +94,51 @@ test("operator workspace and public flow render on desktop and mobile",async ({p
   }
   await page.screenshot({path:"artifacts/mobile-request.png",fullPage:true});
   expect(consoleErrors).toEqual([]);
+});
+
+test("a manager with a location uses the workspace within that location",async ({page}) => {
+  const { admin, integrationsMode, must } = await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db = admin();
+  must(await db.from("app_profiles").update({role:"manager"}).eq("id",fixture.staff));
+  try {
+    await signIn(page,fixture.scopedEmail);
+    const workspace = await page.request.get("/api/workspace");
+    expect(workspace.ok()).toBeTruthy();
+    const {records} = await workspace.json() as {records:AppRecord[]};
+    expect(records.some((row)=>row.id===fixture.ids.site)).toBeTruthy();
+    expect(records.some((row)=>row.id===fixture.ids.remote)).toBeFalsy();
+
+    const local = await page.request.get("/api/record",{params:{id:fixture.ids.site}});
+    expect(local.ok()).toBeTruthy();
+    const otherLocation = await page.request.get("/api/record",{params:{id:fixture.ids.remote}});
+    expect(otherLocation.status()).toBe(404);
+    const reportDates = {from:"2026-01-01",through:"2026-12-31"};
+    const localReport = await page.request.get("/api/business-report",{params:{...reportDates,location:fixture.ids.site}});
+    expect(localReport.ok()).toBeTruthy();
+    const otherReport = await page.request.get("/api/business-report",{params:{...reportDates,location:fixture.ids.remote}});
+    expect(otherReport.status()).toBe(403);
+    const manualQueue = await page.request.post("/api/outbox/run",{data:{}});
+    expect(manualQueue.status()).toBe(403);
+    const invite = await page.request.post("/api/team",{data:{
+      role:"staff",name:"Synthetic staff invite",email:uniqueEmail("scope"),location:fixture.ids.remote,
+    }});
+    expect(invite.status()).toBe(403);
+    const exported = await page.request.get("/api/export",{params:{kind:"location"}});
+    const localSite = records.find((row)=>row.id===fixture.ids.site)!;
+    expect(exported.ok()).toBeTruthy();
+    const csv = await exported.text();
+    expect(csv).toContain(localSite.title);
+    expect(csv).not.toContain("North location");
+
+    await page.getByRole("button",{name:"Team access",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Team access"})).toBeVisible();
+    await expect(page.getByLabel("Location access")).toHaveValue(fixture.ids.site);
+    await expect(page.getByRole("option",{name:"All locations"})).toHaveCount(0);
+    await page.screenshot({path:"artifacts/scoped-team-access.png",animations:"disabled",fullPage:true});
+  } finally {
+    must(await db.from("app_profiles").update({role:"staff"}).eq("id",fixture.staff));
+  }
 });
 
 test("basic CSV preview, repeatable imports, and export through operator API",async ({page}) => {

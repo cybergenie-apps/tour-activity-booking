@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { TourTemplatePreview } from "./tour-template-preview";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
-import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
+import { allowedStates, scopedLocation, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
 import { OfflineReceipts } from "./offline-receipts";
 import { centsInput, fieldToDraft } from "@/lib/validation";
@@ -14,6 +14,7 @@ import {
 
 type Props = {
   entity:Entity;record?:AppRecord;initial?:RecordDraft;records:AppRecord[];people:Profile[];profile:Profile;zone:string;mode:string;
+  sharedReferences?:Pick<AppRecord,"id"|"title"|"kind"|"amount_cents">[];
   onClose:()=>void;onSave:(row:AppRecord)=>Promise<void>;onConvert:(row:AppRecord,action:Conversion)=>void;
   onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
@@ -28,8 +29,16 @@ function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
 import { EmbedSettings } from "./embed-settings";
 import { savedBookingAnswers } from "@/lib/booking-questions";
 
-export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
+export function RecordEditor({entity,record,initial,records,sharedReferences,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  function referenceChoices(field:Entity["fields"][number]) {
+    const shared = sharedReferences?.filter((row)=>row.kind===field.target) ?? [];
+    if (!shared.length) return undefined;
+    const local = records.filter((row)=>row.kind===field.target&&!["archived","inactive"].includes(row.status));
+    return [...local,...shared].map(({id,title,amount_cents})=>({
+      id,title:field.type==="tiers" ? title+" · "+Money(amount_cents) : title,
+    })).sort((a,b)=>a.title.localeCompare(b.title));
+  }
   const [tab,setTab] = useState("details");
   const [openedAt]=useState(()=>Date.now());
   const [title,setTitle] = useState(record?.title ?? initial?.title ?? "");
@@ -184,7 +193,10 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
               {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
             {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
-              field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
+              field={entity.key==="tour_template"&&field.key==="location"&&!scopedLocation(profile)
+                ? {...field,hint:"Leave blank to publish a shared fallback."} : field}
+              timezone={timeZone} value={data[field.key]} records={records} people={people}
+              choices={referenceChoices(field)}
               change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
@@ -298,7 +310,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               <label className="toggle-line wide"><input name="link" type="checkbox" defaultChecked/><span>Include customer link</span></label>
             </div>
             <div className="actions"><button className="button primary" disabled={busy||!record.customer_id} type="submit">Queue message</button>
-              {mode==="demo"?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
+              {mode==="demo"&&!scopedLocation(profile)?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
                 void run(async()=>{setLoading(true);try{await requestJson("outbox/run",{});await updateDetails();setNotice("Local queue processed.");}
                 finally{setLoading(false);}});
               }}>{loading?"Processing…":"Process local queue"}</button>:null}

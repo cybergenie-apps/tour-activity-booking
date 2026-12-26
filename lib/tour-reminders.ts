@@ -25,8 +25,11 @@ async function scheduleNotice(db:AdminClient,row:AppRecord,departure:AppRecord,a
     .format(new Date(row.starts_at));
   const vars:TourVariables={guest:person.title,trip:departure.title,departure:stamp,meeting:stringValue(departure.data.meeting||row.data.meeting),
     brand:stringValue(activity.data.mail_brand)||"Tour Booking",balance:money.format(Math.max(0,row.amount_cents-numberValue(row.data.paid_cents))/100)};
-  const templates=must(await db.from("app_records").select("*").eq("kind","tour_template").eq("status","published")
-    .eq("data->>activity",activity.id).eq("data->>purpose",purpose).order("updated_at",{ascending:false}).limit(1)) as AppRecord[];
+  let query=db.from("app_records").select("*").eq("kind","tour_template").eq("status","published")
+    .eq("data->>activity",activity.id).eq("data->>purpose",purpose);
+  query=row.location_id ? query.or("location_id.eq."+row.location_id+",location_id.is.null") : query.is("location_id",null);
+  const templates=must(await query.order("location_id",{nullsFirst:false})
+    .order("updated_at",{ascending:false}).limit(1)) as AppRecord[];
   const template=templates[0];
   try { const scheduled=await queueMessage(row,{
     channel,subject:renderTourTemplate(stringValue(template?.data.subject)||defaults[purpose].subject,vars),

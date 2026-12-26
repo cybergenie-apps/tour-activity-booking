@@ -31,8 +31,8 @@ function period(day:string,view:View) {
   return Array.from({length:count},(_,index)=>shift(first,index));
 }
 
-export function OperationsCalendar({records,seats,zone,onOpen,refresh}:{
-  records:AppRecord[];seats:Record<string,number>;zone:string;onOpen:(row:AppRecord)=>void;refresh:()=>Promise<unknown>;
+export function OperationsCalendar({records,activities,seats,zone,onOpen,refresh}:{
+  records:AppRecord[];activities:Pick<AppRecord,"id"|"title">[];seats:Record<string,number>;zone:string;onOpen:(row:AppRecord)=>void;refresh:()=>Promise<unknown>;
 }) {
   const [view,setView]=useState<View>("Week");
   const [anchor,setAnchor]=useState(()=>dayKey(new Date(),zone));
@@ -44,7 +44,6 @@ export function OperationsCalendar({records,seats,zone,onOpen,refresh}:{
   const shownZone=stringValue(locations.find(row=>row.id===location)?.data.timezone)||zone;
   const days=period(anchor,view);
   const entries=new Map<string,AppRecord[]>();
-  const activities=records.filter(row=>row.kind==="activity");
   const format=new Intl.DateTimeFormat("sv-SE",{timeZone:shownZone,dateStyle:"short"});
   for (const row of records) {
     if (!row.starts_at || row.kind!=="departure" || closedStates.has(row.status) || (location && row.location_id!==location)

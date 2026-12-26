@@ -245,9 +245,22 @@ export function allowedStates(entity: Entity, status: string): readonly string[]
   return entity.states.includes(status) ? entity.states : [status];
 }
 
+export function scopedLocation(profile: Pick<Profile,"role"|"location_id">) {
+  return profile.role === "owner" ? null : profile.location_id;
+}
+
+export const sharedReferenceKinds:readonly string[] = ["activity","resource","waiver","ticket_tier","addon"];
+
+export function availableAtLocation(location: string | null, optionLocation: FieldValue | undefined) {
+  return !optionLocation || optionLocation === location;
+}
+
 export function canView(profile: Profile, record: AppRecord) {
-  if (profile.role === "owner" || profile.role === "manager") return true;
-  if (profile.role === "staff") return !profile.location_id || profile.location_id === record.location_id;
-  if (profile.role === "vendor") return record.assignee_id === profile.id;
-  return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
+  const location = scopedLocation(profile);
+  const recordLocation = record.kind === "location" ? record.id : record.location_id;
+  if (location && recordLocation !== location) return false;
+  if (profile.role === "customer") {
+    return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
+  }
+  return profile.role !== "vendor" || record.assignee_id === profile.id;
 }

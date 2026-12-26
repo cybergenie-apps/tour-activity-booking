@@ -2,7 +2,7 @@ import { z } from "zod";
 import { admin,must } from "./database";
 import { newToken,publicCatalog,tokenHash } from "./intake";
 import { queueMessage } from "./messages";
-import { numberValue,stringValue,type AppRecord,type Profile } from "./model";
+import { numberValue,scopedLocation,stringValue,type AppRecord,type Profile } from "./model";
 import { assertReader,prepareRecord,recordById,writePrepared } from "./records";
 import { AppError,parse,uuid } from "./validation";
 
@@ -25,6 +25,8 @@ async function moveContext(profile:Profile,id:string) {
   const booking=await guestBooking(profile,id);
   if(!booking.parent_id||!booking.starts_at||booking.status!=="confirmed") throw new AppError("This booking needs operator approval to move.",409);
   const departure=await recordById(db,booking.parent_id);
+  const location=scopedLocation(profile);
+  if(location&&departure.location_id!==location) throw new AppError("This booking needs operator approval to move.",409);
   const activity=await recordById(db,stringValue(departure.data.activity));
   if(activity.data.allow_guest_moves!==true || Date.parse(booking.starts_at)-Date.now()<numberValue(activity.data.move_hours)*3600000) {
     throw new AppError("This booking needs operator approval to move. Use Request a change on its booking page.",409);
@@ -33,7 +35,7 @@ async function moveContext(profile:Profile,id:string) {
 }
 export async function guestMoveChoices(profile:Profile,id:string) {
   const {booking,departure,activity}=await moveContext(profile,id);
-  const catalog=await publicCatalog();
+  const catalog=await publicCatalog(departure.location_id);
   return (catalog.catalog.reservation??[]).filter(row=>row.id!==departure.id && row.detail.activity===activity.id &&
     (row.available??0)>=numberValue(booking.data.quantity));
 }

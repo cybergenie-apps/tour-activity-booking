@@ -6,7 +6,7 @@ import { travelerLines } from "./traveler-pricing";
 import { definition as appDefinition } from "./definition";
 import { admin, first, must, type AdminClient } from "./database";
 import type { AppDefinition, AppRecord, Entity, FieldValue, Profile, RecordData, RecordDraft } from "./model";
-import { allowedStates, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
+import { allowedStates, availableAtLocation, scopedLocation, sharedReferenceKinds, canView, closedStates, isOperator, numberValue, stringValue, valueArray } from "./model";
 import { AppError, assertZone, fieldToDraft, normalizeDraft, parse, totalAmount, uuid } from "./validation";
 import { bookingQuestions } from "./booking-questions";
 
@@ -26,7 +26,7 @@ export async function recordById(db: AdminClient, id: string) {
 }
 
 export function assertReader(profile: Profile, record: AppRecord) {
-  if (!canView(profile,record) && !(profile.role === "staff" && profile.location_id === record.id && record.kind === "location")) {
+  if (!canView(profile,record)) {
     throw new AppError("This record could not be found.",404,"NOT_FOUND");
   }
 }
@@ -96,8 +96,9 @@ async function tourPrice(db: AdminClient, data: RecordData, departure: AppRecord
   const mix=travelerLines(data.tier_lines);
   const tiers=[...mix.tiers.entries()].map(([id,quantity])=>({tier:refs.get(id)!,quantity}));
   const addons = valueArray(data.addons).map((id) => refs.get(id)!);
-  if ([...tiers.map(row=>row.tier),...addons].some(item=>!item || item.status!=="active" || item.data.activity!==activityId)) {
-    throw new AppError("Select ticket tiers and add-ons for this activity.");
+  if ([...tiers.map(row=>row.tier),...addons].some(item=>!item || item.status!=="active" ||
+    item.data.activity!==activityId || !availableAtLocation(departure.location_id,item.location_id))) {
+    throw new AppError("Select ticket tiers and add-ons for this departure.");
   }
   data.traveler_summary=tiers.map(row=>row.quantity+" × "+row.tier.title);
   const tickets=tiers.length?tiers.reduce((sum,{tier,quantity})=>sum+numberValue(tier.data.amount)*quantity,0):
@@ -107,8 +108,9 @@ async function tourPrice(db: AdminClient, data: RecordData, departure: AppRecord
   data.coupon_id=null;
   data.discount=0;
   if (code) {
-    const candidates = must(await db.from("app_records").select("*").eq("kind","coupon")
-      .eq("status","active").eq("data->>code",code).limit(20)) as AppRecord[];
+    let query = db.from("app_records").select("*").eq("kind","coupon").eq("status","active").eq("data->>code",code);
+    query = departure.location_id ? query.or("location_id.eq."+departure.location_id+",location_id.is.null") : query.is("location_id",null);
+    const candidates = must(await query.order("location_id",{nullsFirst:false}).limit(20)) as AppRecord[];
     const today = new Date().toISOString().slice(0,10);
     const coupon = candidates.find((item) => (!item.data.activity || item.data.activity === activityId) &&
       (!item.data.starts_on || stringValue(item.data.starts_on)<=today) &&
@@ -134,13 +136,13 @@ export async function prepareRecord(
   previous?: AppRecord,
   profile?: Profile,
 ): Promise<Prepared> {
+  if (profile && previous) assertReader(profile,previous);
   const entity = entityFor(draft.kind);
   const status = draft.status ?? previous?.status ?? entity.states[0];
   if (!entity.states.includes(status) || (previous && !allowedStates(entity,previous.status).includes(status))) {
     throw new AppError("This status change is not available.",409,"STATUS");
   }
   if (profile) {
-    if (previous) assertReader(profile,previous);
     if (profile.role === "vendor") {
       if (!previous || previous.kind !== "ticket" || !vendorStatuses.has(status) ||
         Object.keys(draft.data ?? {}).some((key) => !vendorFields.has(key)) || draft.title !== previous.title) {
@@ -155,7 +157,7 @@ export async function prepareRecord(
     if (subscription?.length) throw new AppError("Use the subscription controls for a Stripe-managed membership.",409,"PAYMENT");
   }
   const input: RecordDraft = { ...draft, data: { ...draft.data } };
-  const profileLocation = profile?.role === "staff" && profile.location_id;
+  const profileLocation = profile ? scopedLocation(profile) : null;
   if (profileLocation && !previous && entity.fields.some((field) => field.key === "location") && !input.data?.location) {
     input.data = {...input.data, location:profileLocation};
   }
@@ -179,12 +181,36 @@ export async function prepareRecord(
       new Date(day+"T00:00:00Z").toISOString().slice(0,10)!==day)) {
     throw new AppError("Enter blackout dates as YYYY-MM-DD.");
   }
+  if (entity.key==="reservation") {
+    let mix;
+    try {mix=travelerLines(data.tier_lines);}
+    catch(error) {throw new AppError(error instanceof Error ? error.message:"Choose valid traveler quantities.");}
+    if (mix.count) data.quantity=mix.count;
+  }
+  const changedTerms = !previous || ["quantity","departure","tier_lines","addons","coupon"].some((key) =>
+    JSON.stringify(previous.data[key]) !== JSON.stringify(data[key]));
+  const reserveStates = entity.reserve?.states ?? [];
+  const keepsReservation = previous?.kind === "reservation" && !changedTerms &&
+    (!reserveStates.includes(status) || reserveStates.includes(previous.status));
   const references = await referenceRecords(db,entity,data);
   const previousRefIds = new Set(Object.values(previous?.data ?? {}).flatMap((value) =>
     typeof value === "string" ? [value] : valueArray(value)));
+  const opensDeparture = status === "open" && (previous?.status !== "open" ||
+    (data.public === true && previous.data.public !== true));
   for (const link of references.values()) {
+    if (link.kind === "customer" && link.id === previous?.customer_id) continue;
+    if (link.kind === "activity" && previous?.kind === "departure" && link.id === previous.data.activity && !opensDeparture) continue;
+    if (keepsReservation && (link.kind === "ticket_tier" || link.kind === "addon" ||
+      (link.id === previous?.parent_id && link.kind === "departure" && link.location_id === null))) continue;
     if (link.status === "archived" && !previousRefIds.has(link.id)) throw new AppError("A selected item is archived.");
-    if (profileLocation && link.location_id && link.location_id !== profileLocation) {
+    const linkLocation = link.kind === "location" ? link.id : link.location_id;
+    if (profileLocation && linkLocation !== profileLocation &&
+      (linkLocation || !sharedReferenceKinds.includes(link.kind))) {
+      if (entity.key === "reservation" && link.kind === "customer" && !linkLocation) {
+        const localBookings = must(await db.from("app_records").select("id")
+          .eq("location_id",profileLocation).eq("customer_id",link.id).in("kind",["enquiry","reservation"]).limit(1));
+        if (localBookings?.length) continue;
+      }
       throw new AppError("Choose records at your assigned location.",403,"ACCESS");
     }
   }
@@ -193,10 +219,13 @@ export async function prepareRecord(
   const occurrence = reserve?.occurrence ? references.get(stringValue(data[reserve.occurrence])) : undefined;
   const parentId = entity.parent ? referenceId(data[entity.parent]) : null;
   const parent = parentId ? references.get(parentId) : undefined;
-  const location = occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ??
-    (profileLocation || null);
+  const storedLocation = entity.fields.some((field) => field.key === "location") ? null : previous?.location_id;
+  const location = entity.key === "location" ? null :
+    entity.key === "tour_template" ? referenceId(data.location) ?? profileLocation :
+    occurrence?.location_id ?? referenceId(data.location) ?? parent?.location_id ?? storedLocation ?? profileLocation;
   const customer = referenceId(data.customer) ?? parent?.customer_id ?? (entity.key === "customer" ? null : previous?.customer_id ?? null);
-  if (profileLocation && location !== profileLocation && previous?.id !== profileLocation) {
+  const recordLocation = entity.key === "location" ? previous?.id : location;
+  if (profileLocation && recordLocation !== profileLocation) {
     throw new AppError("Choose your assigned location.",403,"ACCESS");
   }
   if (location && entity.fields.some((field) => field.key === "location")) {
@@ -207,9 +236,12 @@ export async function prepareRecord(
 
   const assignee = referenceId(data.assignee);
   if (assignee) {
-    const assigneeProfile = must(await db.from("app_profiles").select("id,role,active,location_id").eq("id",assignee).maybeSingle()) as Profile | null;
+    const assigneeProfile = must(await db.from("app_profiles").select("role,active,location_id").eq("id",assignee).maybeSingle()) as
+      Pick<Profile,"role"|"active"|"location_id"> | null;
+    const assigneeLocation = assigneeProfile ? scopedLocation(assigneeProfile) : null;
+    const retainsAssignee = previous?.assignee_id === assignee && previous.location_id === location;
     if (!assigneeProfile?.active || assigneeProfile.role === "customer" ||
-      (assigneeProfile.location_id && location && assigneeProfile.location_id !== location)) {
+      (assigneeLocation && assigneeLocation !== location && (profile || location) && !retainsAssignee)) {
       throw new AppError("Select an active team member who can access this location.");
     }
   }
@@ -234,7 +266,7 @@ export async function prepareRecord(
   const start = occurrence?.starts_at ?? (stringValue(data.starts_at) || null);
   const end = occurrence?.ends_at ?? (stringValue(data.ends_at) || null);
   if (end) validScheduledTime(start,end);
-  const reserves = !!reserve?.states.includes(status);
+  const reserves = reserveStates.includes(status);
   const requestedResources = [
     ...selectedResources(data,reserve?.resources),
     ...selectedResources(data,reserve?.resource),
@@ -242,12 +274,6 @@ export async function prepareRecord(
     ...(occurrence ? [occurrence.id] : []),
   ];
   const resources = reserves ? [...new Set(requestedResources)] : [];
-  if (entity.key==="reservation") {
-    let mix;
-    try {mix=travelerLines(data.tier_lines);}
-    catch(error) {throw new AppError(error instanceof Error ? error.message:"Choose valid traveler quantities.");}
-    if (mix.count) data.quantity=mix.count;
-  }
   const qty = reserve?.quantity ? numberValue(data[reserve.quantity]) : 1;
   if (reserves || ["departure","session"].includes(entity.key) && status === "open" ||
     entity.key === "ticket" && status === "scheduled") validScheduledTime(start,end);
@@ -280,8 +306,6 @@ export async function prepareRecord(
 
   let amount = totalAmount(data);
   if (entity.key === "reservation" && occurrence && numberValue(data.amount) === 0) {
-    const changedTerms = !previous || ["quantity","departure","tier_lines","addons","coupon"].some((key) =>
-      JSON.stringify(previous.data[key]) !== JSON.stringify(data[key]));
     amount = changedTerms ? await tourPrice(db,data,occurrence,references) : previous!.amount_cents;
   }
   if(entity.key==="reservation" && occurrence && (!previous || occurrence.id!==previous.parent_id)) {
@@ -331,6 +355,7 @@ export async function writePrepared(db: AdminClient, prepared: Prepared, profile
 export async function saveRecord(draft: RecordDraft, profile: Profile) {
   const db = admin();
   const previous = draft.id ? await recordById(db,draft.id) : undefined;
+  if (previous) assertReader(profile,previous);
   if (previous && previous.kind !== draft.kind) throw new AppError("This record type cannot change.");
   if (previous && draft.version === undefined) throw new AppError("Refresh this record before changing it.",409,"STALE");
   const prepared = await prepareRecord(db,draft,previous,profile);
@@ -345,11 +370,13 @@ export async function listWorkspace(profile: Profile) {
     if (!profile.customer_id) return [];
     query = query.or("customer_id.eq." + profile.customer_id + ",id.eq." + profile.customer_id);
   }
-  if (profile.role === "staff" && profile.location_id) {
-    query = query.or("location_id.eq." + profile.location_id + ",id.eq." + profile.location_id);
+  const location = scopedLocation(profile);
+  if (location) {
+    query = profile.role === "customer" ? query.eq("location_id",location) :
+      query.or("location_id.eq." + location + ",id.eq." + location);
   }
   const rows = must(await query) as AppRecord[];
-  return rows.map((row) => visibleRecord(profile,row));
+  return rows.filter((row) => canView(profile,row)).map((row) => visibleRecord(profile,row));
 }
 
 export function visibleRecord(profile: Profile,row:AppRecord):AppRecord {
