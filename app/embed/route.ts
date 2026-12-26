@@ -1,7 +1,7 @@
 import { admin,appOrigin,must } from "@/lib/database";
 import { publicCatalog } from "@/lib/intake";
 import { definition } from "@/lib/definition";
-import { uuid } from "@/lib/validation";
+import { AppError,uuid } from "@/lib/validation";
 
 function html(input:string) {
   return input.replace(/[&<>"']/g,character=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[character]!));
@@ -12,23 +12,37 @@ function framingOrigins(value:unknown) {
   return [...new Set(value.split(/\s+/).filter(Boolean).flatMap(input=>{
     try {
       const origin=new URL(input);
-      if (origin.origin!==input || (origin.protocol!=="https:" && !["localhost","127.0.0.1"].includes(origin.hostname))) return [];
+      const localHttp=origin.protocol==="http:" && ["localhost","127.0.0.1"].includes(origin.hostname);
+      if (origin.origin!==input || !(origin.protocol==="https:" || localHttp)) return [];
       return [origin.origin];
     } catch {return [];}
   }))];
 }
 
+function unavailable(message:string,status:number) {
+  return new Response(message,{status,headers:{"Cache-Control":"no-store","Content-Security-Policy":"frame-ancestors 'none'"}});
+}
+
 export async function GET(request:Request) {
   const url=new URL(request.url);
   const id=uuid.safeParse(url.searchParams.get("location"));
-  if (!id.success) return new Response("Choose a location for this booking widget.",{status:400});
+  if (!id.success) return unavailable("Choose a location for this booking widget.",400);
+  try {
+    return await locationWidget(id.data);
+  } catch (error) {
+    if (!(error instanceof AppError)) console.error("Could not render the booking widget");
+    return unavailable("The booking widget is temporarily unavailable.",503);
+  }
+}
+
+async function locationWidget(id:string) {
   const db=admin();
   const location=must(await db.from("app_records").select("title,data").eq("kind","location").eq("status","active")
-    .eq("id",id.data).maybeSingle());
-  if (!location) return new Response("This booking widget is unavailable.",{status:404});
+    .eq("id",id).maybeSingle());
+  if (!location) return unavailable("This booking widget is unavailable.",404);
   const [catalog,published]=await Promise.all([
     publicCatalog(),
-    db.from("app_records").select("id").eq("location_id",id.data).eq("data->>public","true").limit(1000).then(must),
+    db.from("app_records").select("id").eq("location_id",id).eq("data->>public","true").limit(1000).then(must),
   ]);
   const publishedIds=new Set((published as {id:string}[]).map(row=>row.id));
   const site=appOrigin();

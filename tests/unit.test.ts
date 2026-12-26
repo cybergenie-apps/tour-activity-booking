@@ -152,6 +152,18 @@ test("public discovery requires production opt-in and a public HTTPS origin",asy
   ]) assert.equal(searchOrigin({...enabled,...overrides}),null);
 });
 
+test("a widget configuration failure denies framing",async t => {
+  const serviceKey=process.env.SUPABASE_SERVICE_ROLE_KEY;
+  delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+  t.after(()=>{
+    if(serviceKey!==undefined) process.env.SUPABASE_SERVICE_ROLE_KEY=serviceKey;
+  });
+  const {GET}=await import("../app/embed/route");
+  const response=await GET(new Request("https://catalog.example.com/embed?location=3f8ababd-d76d-48f0-8a3d-00bf19303e83"));
+  assert.equal(response.status,503);
+  assert.equal(response.headers.get("content-security-policy"),"frame-ancestors 'none'");
+});
+
 test("Twilio sends a form request and separates accepted, retryable, and unknown results", async (t) => {
   const environment = {
     APP_URL: "https://example.invalid",
