@@ -353,6 +353,10 @@ if (["127.0.0.1","localhost","[::1]"].includes(new URL(url.url).hostname)) {
     const approval=await db.rpc("app_save_record",{p_actor:null,p_row:{...candidates[0],status:"confirmed"},
       p_resources:[departure.id],p_quantity:1});
     assert.match(approval.error?.message??"",/^SCHEDULE: The departure changed/);
+    const staleHold=await db.rpc("app_save_record",{p_actor:null,p_row:{kind:"reservation",id:randomUUID(),status:"pending",
+      title:"Synthetic stale paid hold",parent_id:departure.id,starts_at:departure.starts_at,ends_at:departure.ends_at,
+      hold_until:new Date(Date.now()+1800000).toISOString(),amount_cents:1000},p_resources:[departure.id],p_quantity:1});
+    assert.match(staleHold.error?.message??"",/^SCHEDULE: The departure time changed/);
     assert.deepEqual(must(await db.from("app_allocations").select("record_id").eq("resource_id",departure.id)),[]);
     must(await db.from("app_records").update({starts_at:departure.starts_at,ends_at:departure.ends_at}).eq("id",departure.id));
     const verified=first(must(await intake(randomUUID(),1000,auth.data.user!.id)) as AppRecord | AppRecord[]);
