@@ -79,10 +79,11 @@ export async function queueMessage(
 export async function queueUpdate(row:AppRecord,reason:string) {
   const contact = await messageContact(admin(),row);
   if (!contact?.email) return;
+  const version = reason === "public-intake" ? 1 : row.version;
   await queueMessage(row,{
     channel:"email",subject:definition.title + " update",
     body:row.title + " is now " + labelFor(row.status).toLowerCase() + ".",link:true,
-    dedup:"status:"+row.id+":"+row.version+":"+reason,
+    dedup:"status:"+row.id+":"+version+":"+reason,
   });
 }
 

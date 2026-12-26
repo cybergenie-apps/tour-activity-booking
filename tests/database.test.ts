@@ -320,6 +320,55 @@ if (definition.slug === "tour-booking") {
   console.log("✓ Live availability accounts for shared equipment, overlapping use, and expired holds");
 }
 
+if (["127.0.0.1","localhost","[::1]"].includes(new URL(url.url).hostname)) {
+  const departure = first(must(await db.from("app_records").insert({kind:"departure",status:"open",
+    title:"Synthetic admission policy departure",location_id:fixture.ids.site,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,
+    data:{activity:fixture.ids.activity,public:true,capacity:5},
+  }).select("*").single()) as AppRecord|null);
+  const bucket = randomUUID();
+  const accountBucket = randomUUID();
+  const candidates:AppRecord[] = [];
+  const intake = (id:string,amount:number,profile?:string,account?:string,emailBucket=bucket) => db.rpc("app_create_intake",{
+    p_key:id,p_bucket:emailBucket,p_contact:{name:"Synthetic booking guest",email:fixture.guestEmail,verified_profile_id:profile},
+    p_row:{id:randomUUID(),kind:"reservation",status:"confirmed",title:"Synthetic booking",location_id:fixture.ids.site,
+      parent_id:departure.id,starts_at:departure.starts_at,ends_at:departure.ends_at,amount_cents:amount,data:{quantity:1},requester_hash:account},
+    p_resources:[departure.id],p_quantity:1,p_credit:null,p_token_hash:id.replaceAll("-",""),
+    p_token_expires:new Date(Date.now()+3600000).toISOString(),
+  });
+  try {
+    const id=randomUUID();
+    for (const [key,amount] of [[id,0],[randomUUID(),1000],[randomUUID(),1000],[randomUUID(),1000]] as const) {
+      const row=first(must(await intake(key,amount,undefined,accountBucket)) as AppRecord | AppRecord[]);
+      candidates.push(row);
+      assert.equal(row.status,"requested");
+      assert.equal(row.hold_until,null);
+    }
+    assert.deepEqual(must(await db.from("app_allocations").select("record_id").eq("resource_id",departure.id)),[]);
+    assert.match((await intake(randomUUID(),1000)).error?.message??"",/^RATE_LIMIT:/);
+    assert.match((await intake(randomUUID(),1000,undefined,accountBucket,randomUUID())).error?.message??"",/^RATE_LIMIT:/);
+    assert.equal(first(must(await intake(id,0)) as AppRecord | AppRecord[]).id,candidates[0].id);
+    const moved={starts_at: new Date(Date.parse(fixture.unusedAt)+86400000).toISOString(),
+      ends_at: new Date(Date.parse(fixture.unusedEnd)+86400000).toISOString()};
+    must(await db.from("app_records").update(moved).eq("id",departure.id));
+    const approval=await db.rpc("app_save_record",{p_actor:null,p_row:{...candidates[0],status:"confirmed"},
+      p_resources:[departure.id],p_quantity:1});
+    assert.match(approval.error?.message??"",/^SCHEDULE: The departure changed/);
+    assert.deepEqual(must(await db.from("app_allocations").select("record_id").eq("resource_id",departure.id)),[]);
+    must(await db.from("app_records").update({starts_at:departure.starts_at,ends_at:departure.ends_at}).eq("id",departure.id));
+    const verified=first(must(await intake(randomUUID(),1000,auth.data.user!.id)) as AppRecord | AppRecord[]);
+    candidates.push(verified);
+    assert.equal(verified.status,"confirmed");
+    const allocated=must(await db.from("app_allocations").select("record_id").eq("resource_id",departure.id));
+    assert.deepEqual(allocated,[{record_id:verified.id}]);
+  } finally {
+    for (const row of candidates) must(await db.from("app_records").delete().eq("id",row.id));
+    const contacts=candidates.filter(row=>row.data.intake_contact_account===false).map(row=>row.customer_id!);
+    if (contacts.length) must(await db.from("app_records").delete().in("id",contacts));
+    must(await db.from("app_records").delete().eq("id",departure.id));
+  }
+  console.log("✓ Public booking approval, requester limits, retry identity, and verified capacity");
+}
+
 const ownerId = (JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {owner:string}).owner;
 const offlineId = randomUUID();
 const invoice = first(must(await db.from("app_records").insert({kind:"invoice",title:"Synthetic offline payment test",

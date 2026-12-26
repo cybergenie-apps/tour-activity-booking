@@ -65,6 +65,7 @@ export async function processTourWaitlist() {
   const db=admin();
   const rows=must(await db.from("app_records").select("*").eq("kind","reservation").eq("status","waitlisted")
     .not("data","cs",JSON.stringify({intake_contact_state:"review"}))
+    .or("amount_cents.gt.0,data->>intake_contact_account.eq.true,data->>intake_contact_state.eq.confirmed,data->>intake_contact_state.is.null")
     .order("created_at").order("id").limit(80)) as AppRecord[];
   let offered=0;
   for(const row of rows) {

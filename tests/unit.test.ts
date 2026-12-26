@@ -124,6 +124,22 @@ test("traveler pricing accepts a mixed party and rejects duplicate tiers",async 
   assert.throws(()=>travelerLines([adult+":2",adult+":1"]),/each ticket tier once/);
 });
 
+test("public reservations validate ticket and add-on counts before looking up options",async () => {
+  const {intakeSchema}=await import("../lib/validation");
+  const id="3f8ababd-d76d-48f0-8a3d-00bf19303e83";
+  const other="81dd4e2f-b920-4510-955e-a74fcf80ea89";
+  const request={requestId:id,mode:"reservation",name:"Synthetic traveler",email:"traveler@example.test"};
+  for (const data of [
+    {tier_lines:[id+":2",id.toUpperCase()+":1"]},
+    {tier_lines:[id+":49",other+":2"]},
+    {tier_lines:[id+":51"]},
+    {addons:[id,id.toUpperCase()]},
+    {quantity:51},
+  ]) assert.equal(intakeSchema.safeParse({...request,data}).success,false);
+  assert.deepEqual(intakeSchema.parse({...request,data:{tier_lines:[id.toUpperCase()+":2"],addons:[other]}}).data,
+    {tier_lines:[id+":2"],addons:[other]});
+});
+
 test("Twilio sends a form request and separates accepted, retryable, and unknown results", async (t) => {
   const environment = {
     APP_URL: "https://example.invalid",

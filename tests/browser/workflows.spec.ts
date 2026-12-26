@@ -428,6 +428,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await guest.getByRole("button",{name:"Submit waiver",exact:true}).click();
     await expect(guest.getByText("Waiver signed.",{exact:true})).toBeVisible();
     await pay(guest,/^Pay for booking/);
+    await expect(guest.locator(".portal-card .status")).toHaveText("Confirmed");
     await guest.screenshot({path:"artifacts/confirmed-booking.png",animations:"disabled",fullPage:true});
     const unavailable = await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"reservation",
       offer:fixture.ids.offer, name:"Competing guest",email:uniqueEmail("competition"),data:{quantity:1}}});
@@ -437,7 +438,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await expect(guest.getByRole("radio",{name:/Evening Harbor Kayak.*Sold out/})).toBeDisabled();
     await expect(guest.getByRole("radio",{name:/Weekend Harbor Kayak/})).toBeEnabled();
     await guest.screenshot({path:"artifacts/departure-availability.png",animations:"disabled",fullPage:true});
-    await chooseRow(page,"reservation","Booking · Evening Harbor Kayak");
+    await page.goto("/workspace?record="+bookingId);
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("checked_in");
     const booking = await save(page,"Save changes");
     expect(booking.status).toBe("checked_in");
@@ -586,28 +587,91 @@ testWithGuest("a consented deposit and one signed automatic balance settle exact
   expect(state.data?.data.paid_cents).toBe(state.data?.amount_cents);
 });
 
-testWithGuest("a mixed party uses one coupon redemption and can pay later",async ({page,guest})=>{
+testWithGuest("a mixed party uses one coupon redemption during paid checkout",async ({page,guest})=>{
   await signIn(page);
   async function make(kind:string,title:string,data:Record<string,unknown>,status:string) {
     const response=await page.request.post("/api/record",{data:{kind,title,data,status}});
     expect(response.ok(),await response.text()).toBeTruthy();
     return await response.json() as AppRecord;
   }
-  const tour=await make("activity","Synthetic group tour",{location:fixture.ids.site,type:"Tour",public:true,allow_pay_later:true},"active");
+  const tour=await make("activity","Synthetic group tour",{location:fixture.ids.site,type:"Tour",public:true,auto_waitlist:true},"active");
   const departure=await make("departure","Synthetic group departure",{activity:tour.id,location:fixture.ids.site,
     starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:8,amount:"45",public:true},"open");
   const adult=await make("ticket_tier","Adult",{activity:tour.id,amount:"40",public:true},"active");
   const youth=await make("ticket_tier","Youth",{activity:tour.id,amount:"22",public:true},"active");
   await make("coupon","One group promotion",{activity:tour.id,code:"ONESALE",percent:10,redemption_cap:1},"active");
   const request=(email:string)=>guest.request.post("/api/intake",{data:{mode:"reservation",requestId:randomUUID(),offer:departure.id,
-    name:"Avery Tour Group",email,payLater:true,data:{tier_lines:[adult.id+":2",youth.id+":1"],coupon:"ONESALE"}}});
+    name:"Avery Tour Group",email,waitlist:true,data:{tier_lines:[adult.id+":2",youth.id+":1"],coupon:"ONESALE"}}});
   const attempts=await Promise.all([1,2].map(()=>request(uniqueEmail("group"))));
   expect(attempts.map(response=>response.ok()).sort()).toEqual([false,true]);
+  expect((await attempts.find(response=>!response.ok())!.json()).code).toBe("COUPON_LIMIT");
   const accepted=await attempts.find(response=>response.ok())!.json();
-  expect(accepted.status).toBe("confirmed");
+  expect(accepted.status).toBe("pending");
   await guest.goto(accepted.portal);
   await expect(guest.getByText("2 × Adult · 1 × Youth",{exact:true})).toBeVisible();
-  await expect(guest.getByRole("button",{name:/Pay remaining balance.*91\.80/})).toBeVisible();
+  await expect(guest.getByRole("button",{name:/Pay for booking.*91\.80/})).toBeVisible();
+});
+
+testWithGuest("a narrow booking form retries availability and offers an explicit waitlist",async ({page,guest})=>{
+  await signIn(page);
+  async function make(kind:string,title:string,data:Record<string,unknown>,status:string) {
+    const response=await page.request.post("/api/record",{data:{kind,title,data,status}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const title="WaterfrontPaddlingAdventureWithAnExtraordinarilyLongDepartureName";
+  const activity=await make("activity","Waterfront paddling",{public:true,auto_waitlist:true},"active");
+  const departure=await make("departure",title,{activity:activity.id,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,
+    public:true,capacity:1,amount:"45"},"open");
+  await make("ticket_tier","Adult paddler",{activity:activity.id,amount:"40",public:true},"active");
+  await guest.setViewportSize({width:320,height:760});
+  await guest.route("**/api/public",route=>route.fulfill({status:503,json:{error:"Availability is temporarily unavailable."}}),{times:1});
+  await guest.goto("/request?mode=reservation&offer="+departure.id);
+  await expect(guest.getByRole("alert")).toHaveText("Availability is temporarily unavailable.");
+  const email=uniqueEmail("waitlist");
+  await contact(guest,"Avery Paddler",email);
+  await guest.getByRole("button",{name:"Retry availability"}).click();
+  await expect(guest.getByLabel("Email",{exact:true})).toHaveValue(email);
+  const offer=guest.locator(".offer").filter({hasText:title});
+  await expect(offer.getByText("$45.00",{exact:true})).toBeVisible();
+  await guest.getByRole("spinbutton",{name:/Adult paddler/}).fill("2");
+  const guests=guest.getByLabel("Guests",{exact:true});
+  await expect(guests).toHaveValue("2");
+  await expect(guests).toHaveAttribute("readonly","");
+  const waitlist=guest.getByRole("checkbox",{name:"Join the waitlist if this time is full"});
+  await expect(waitlist).not.toBeChecked();
+  await expect(guest.getByRole("button",{name:"Reserve places"})).toBeDisabled();
+  await waitlist.check();
+  const join=guest.getByRole("button",{name:"Join waitlist",exact:true});
+  for (const width of [320,390]) {
+    await guest.setViewportSize({width,height:760});
+    expect(await guest.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    for (const element of [offer.getByText("$45.00",{exact:true}),join]) {
+      const bounds=await element.boundingBox();
+      expect(bounds!.x).toBeGreaterThanOrEqual(0);
+      expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(width);
+    }
+    await guest.screenshot({path:`artifacts/public-intake-${width}.png`,animations:"disabled",fullPage:true});
+  }
+  const receipt = guest.waitForResponse(response=>new URL(response.url()).pathname === "/api/intake" && response.request().method()==="POST");
+  await join.click();
+  await expect(guest.locator(".portal-card .status")).toHaveText("Waitlisted");
+  const saved = await receipt;
+  const bookingId=(await saved.json()).id;
+  const workspace=await page.request.get("/api/workspace");
+  const current=(await workspace.json()).records.find((row:AppRecord)=>row.id===bookingId);
+  const renamed=await page.request.post("/api/record",{data:{id:bookingId,kind:"reservation",title:"Reviewed waitlist request",version:current.version}});
+  expect(renamed.ok(),await renamed.text()).toBeTruthy();
+  const closed = await page.request.post("/api/record",{data:{id:departure.id,kind:departure.kind,
+    title:departure.title,version:departure.version,status:"closed"}});
+  expect(closed.ok(),await closed.text()).toBeTruthy();
+  const retry = await guest.request.post("/api/intake",{data:saved.request().postDataJSON()});
+  expect(retry.status()).toBe(201);
+  expect(await retry.json()).toEqual(await saved.json());
+  const details=await page.request.get("/api/record",{params:{id:bookingId}});
+  expect(details.ok()).toBeTruthy();
+  const notices=(await details.json()).messages.filter((row:{dedup_key?:string})=>row.dedup_key?.endsWith(":public-intake"));
+  expect(notices).toHaveLength(1);
 });
 
 test("calendar and departures use public inventory math after a shared resource is booked",async ({page})=>{
@@ -756,7 +820,18 @@ testWithGuest("trip questions are validated, retained privately, and the guest c
   await guest.getByRole("checkbox",{name:"Pay later",exact:true}).check();
   await guest.getByRole("group",{name:"Trip questions"}).scrollIntoViewIfNeeded();
   await guest.screenshot({path:"artifacts/trip-booking-questions.png",animations:"disabled",fullPage:true});
-  await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
+  await guest.getByRole("button",{name:"Request Pay Later",exact:true}).click();
+  await expect(guest.getByText("The operator will review this request before reserving places.")).toBeVisible();
+  const token=new URL(guest.url()).pathname.split("/").at(-1)!;
+  const portal=await (await guest.request.get("/api/portal?token="+token)).json();
+  expect(portal.status).toBe("requested");
+  expect(portal.payments).toEqual([]);
+  const availability=(await (await guest.request.get("/api/public")).json()).catalog.reservation;
+  expect(availability.find((row:{id:string})=>row.id===departure.id).available).toBe(3);
+  await page.goto("/workspace?record="+portal.id);
+  await dialog(page).getByLabel("Status",{exact:true}).selectOption("confirmed");
+  expect((await save(page,"Save changes")).status).toBe("confirmed");
+  await guest.reload();
   const calendar=guest.getByRole("button",{name:"Download calendar event",exact:true});
   await expect(calendar).toBeVisible();
   const [download]=await Promise.all([guest.waitForEvent("download"),calendar.click()]);
@@ -765,8 +840,6 @@ testWithGuest("trip questions are validated, retained privately, and the guest c
   expect(contents).toContain("DTSTART:"+new Date(departure.starts_at!).toISOString().replace(/[-:]/g,"").replace(".000Z","Z"));
   expect(contents).not.toContain(email);
   expect(contents).not.toContain(name);
-  const token=new URL(guest.url()).pathname.split("/").at(-1)!;
-  const portal=await (await guest.request.get("/api/portal?token="+token)).json();
   expect(portal.data.booking_answers).toBeUndefined();
   expect((await guest.request.get("/api/workspace")).status()).toBe(401);
   await put({kind:"activity",id:activity.id,title:activity.title,version:activity.version,

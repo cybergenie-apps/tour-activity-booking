@@ -6,7 +6,7 @@ import { acceptsTourBooking } from "./booking-window";
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
 import type { Intake, AppRecord, FieldValue, Profile, PublicOffer, PortalView, RecordData } from "./model";
 import { availableAtLocation, guestFieldVisible, labelFor, numberValue, stringValue } from "./model";
-import { admin, first, must, type AdminClient } from "./database";
+import { admin, must, type AdminClient } from "./database";
 import { assertOperator, assertReader, copiedValue, definition, entityFor, prepareRecord, recordById, writePrepared } from "./records";
 import { AppError, e164, type IntakeInput } from "./validation";
 import { allowedPayments } from "./payment-rules";
@@ -117,6 +117,17 @@ function inputValue(value: unknown): FieldValue {
 export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
   const db = admin();
   const mode = modeFor(input.mode);
+  const secret = linkSecret();
+  const fingerprint = createHmac("sha256",secret).update(input.email).digest("hex");
+  const requesterHash = profile?.role === "customer"
+    ? createHmac("sha256",secret).update("intake-account:"+profile.id).digest("hex") : null;
+  const token = createHmac("sha256",secret).update(input.requestId + ":" + fingerprint).digest("base64url");
+  const receipt = async () => {
+    const record = await portalRecord(db,token);
+    return {portal:"/portal/"+token,status:record.status,id:record.id,record};
+  };
+  const previous = must(await db.from("app_intake").select("id").eq("id",input.requestId).eq("bucket",fingerprint).maybeSingle());
+  if (previous) return receipt();
   const entity = entityFor(mode.kind);
   const data = Object.fromEntries(Object.entries(input.data).filter(([key]) => mode.fields.includes(key)));
   let deferPayment=false;
@@ -140,10 +151,10 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
   }
   if (mode.kind === "reservation" && offer) {
     const activity = await recordById(db,stringValue(offer.data.activity));
-    if(input.payLater && activity.data.allow_pay_later!==true) throw new AppError("Pay Later is unavailable for this trip.");
+    if(input.payLater && activity.data.allow_pay_later!==true) throw new AppError("Pay Later is unavailable for this trip.",409,"OFFER");
     deferPayment=input.payLater;
     allowWaitlist=activity.data.auto_waitlist===true;
-    if (activity.status !== "active") throw new AppError("This activity is no longer available.",409);
+    if (activity.status !== "active") throw new AppError("This activity is no longer available.",409,"OFFER");
     const fields=bookingQuestions(activity.data.booking_questions);
     const schema=JSON.stringify(fields);
     if((fields.length||input.data.booking_question_schema!==undefined)&&input.data.booking_question_schema!==schema)
@@ -158,14 +169,16 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
       }
     }
     if (activity.data.terms) data.guest_notes = [data.guest_notes, activity.data.terms].filter(Boolean).join("\n\n");
-    const tierIds=Array.isArray(data.tier_lines)?data.tier_lines.map(value=>typeof value==="string"?value.split(":")[0]:""):[];
-    const optionIds = [...tierIds,...(Array.isArray(data.addons) ? data.addons : [])]
-      .filter((item): item is string => typeof item === "string" && item.length > 0);
-    for (const id of optionIds) {
-      const item = await recordById(db,id);
-      if (item.status !== "active" || item.data.public !== true || item.data.activity !== activity.id ||
-        !availableAtLocation(offer.location_id,item.location_id)) {
-        throw new AppError("A selected ticket or add-on is unavailable.");
+    const tierIds = ((data.tier_lines ?? []) as string[]).map(value => value.split(":")[0]);
+    const addonIds = (data.addons ?? []) as string[];
+    const optionIds = [...tierIds,...addonIds];
+    if (optionIds.length) {
+      const options = must(await db.from("app_records").select("id,kind,status,data,location_id").in("id",optionIds)) ?? [];
+      if (options.length !== optionIds.length || options.some(item =>
+        item.kind !== (tierIds.includes(item.id) ? "ticket_tier" : "addon") ||
+        item.status !== "active" || item.data.public !== true || item.data.activity !== activity.id ||
+        !availableAtLocation(offer.location_id,item.location_id))) {
+        throw new AppError("A selected ticket or add-on is unavailable.",409,"OFFER");
       }
     }
   }
@@ -197,8 +210,6 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
   if (mode.kind === "pass" && offer?.amount_cents === 0) status = "active";
   const rawTitle = input.title || (offer ? (mode.title ?? entity.label) + " · " + offer.title : entity.label + " from " + input.name);
   const title = rawTitle.slice(0,180);
-  const fingerprint = createHmac("sha256",linkSecret()).update(input.email).digest("hex");
-  const token = createHmac("sha256",linkSecret()).update(input.requestId + ":" + fingerprint).digest("base64url");
   const phone = input.phone ? e164(input.phone) : "";
   if (input.phone && !phone) throw new AppError("Enter a valid phone number with country code.");
   if (input.smsConsent && !phone) throw new AppError("Enter a mobile number to receive text updates.");
@@ -211,22 +222,20 @@ export async function submitIntake(input: IntakeInput, profile?:Profile|null) {
       prepared.row.data.booking_question_schema=questions.schema;
       prepared.row.data.booking_answers=questions.answers;
     }
-    return first(must(await db.rpc("app_create_intake",{
+    must(await db.rpc("app_create_intake",{
       p_key:input.requestId,p_bucket:fingerprint,p_contact:{name:input.name,email:input.email,phone,sms_consent:input.smsConsent,
         verified_profile_id:profile?.role === "customer" ? profile.id : null},
-      p_row:prepared.row,p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
+      p_row:{...prepared.row,requester_hash:requesterHash},p_resources:prepared.resources,p_quantity:prepared.quantity,p_credit:prepared.credit,
       p_token_hash:tokenHash(token),p_token_expires:new Date(Date.now()+30*86400000).toISOString(),
-    })) as AppRecord | AppRecord[]);
+    }));
   };
   try {
     await run(status);
   } catch (error) {
-    if (mode.waitlist && allowWaitlist && input.waitlist && error instanceof AppError && error.code === "CAPACITY") {
-      await run("waitlisted");
-    } else throw error;
+    if (!(mode.waitlist && allowWaitlist && input.waitlist && error instanceof AppError && error.code === "CAPACITY")) throw error;
+    await run("waitlisted");
   }
-  const record = await portalRecord(db,token);
-  return {portal:"/portal/"+token,status:record.status,id:record.id,record};
+  return receipt();
 }
 
 export async function portalView(db: AdminClient, row: AppRecord): Promise<PortalView> {

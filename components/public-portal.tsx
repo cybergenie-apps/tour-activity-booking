@@ -123,6 +123,7 @@ export function PublicPortal({token}:{token:string}) {
             window.setTimeout(()=>URL.revokeObjectURL(link.href),1000);
           }}>Download calendar event</button>:null}
         {record.hold_until && record.status !== "expired" ? <p className="muted">Hold expires {displayDate(record.hold_until,zone)}.</p> : null}
+        {record.status === "requested" ? <p className="notice" role="status">The operator will review this request before reserving places.</p> : null}
         <dl className="read-grid">
           {entity.fields.filter((field) => field.type !== "lines" && !["starts_at","ends_at"].includes(field.key) &&
             record.data[field.key] != null && record.data[field.key] !== "" &&
