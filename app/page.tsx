@@ -2,6 +2,14 @@ import Link from "next/link";
 import { PublicHeader } from "@/components/branding";
 import { Glyph } from "@/components/ui";
 import { definition } from "@/lib/definition";
+import { publicMetadata } from "@/lib/public-search";
+
+export const dynamic="force-dynamic";
+
+export function generateMetadata() {
+  return publicMetadata({title:"Tour Booking | Find tours and rentals",path:"/",
+    description:"Explore published tours and rentals, see upcoming departures, and book places or ask about a trip."});
+}
 
 export default function Home() {
   return <>

@@ -6,7 +6,7 @@ import type { AppRecord } from "../../lib/model";
 import { localInput } from "../../lib/validation";
 
 const fixture = JSON.parse(readFileSync("artifacts/demo.json","utf8")) as {
-  ids:Record<string,string>;vendor:string;ownerEmail:string;vendorEmail:string;guestEmail:string;
+  ids:Record<string,string>;vendor:string;staff:string;ownerEmail:string;vendorEmail:string;guestEmail:string;scopedEmail:string;
   otherEmail:string;password:string;unusedAt:string;unusedEnd:string;
 };
 const zone = "America/Los_Angeles";
@@ -96,6 +96,65 @@ test("operator workspace and public flow render on desktop and mobile",async ({p
   expect(consoleErrors).toEqual([]);
 });
 
+test("a manager with a location uses the workspace within that location",async ({page}) => {
+  const { admin, integrationsMode, must } = await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const db = admin();
+  const foreignActivity=randomUUID(),sharedActivity=randomUUID(),foreignOption=randomUUID(),sharedOption=randomUUID();
+  must(await db.from("app_profiles").update({role:"manager"}).eq("id",fixture.staff));
+  try {
+    must(await db.from("app_records").insert([
+      {id:foreignActivity,kind:"activity",status:"active",title:"Synthetic North activity",location_id:fixture.ids.remote},
+      {id:sharedActivity,kind:"activity",status:"active",title:"Synthetic shared activity",location_id:null},
+    ]));
+    must(await db.from("app_records").insert([
+      {id:foreignOption,kind:"addon",status:"active",title:"Synthetic North option",data:{activity:foreignActivity,amount:900}},
+      {id:sharedOption,kind:"addon",status:"active",title:"Synthetic shared option",data:{activity:sharedActivity,amount:800}},
+    ]));
+    await signIn(page,fixture.scopedEmail);
+    const workspace = await page.request.get("/api/workspace");
+    expect(workspace.ok()).toBeTruthy();
+    const {records,sharedReferences} = await workspace.json() as {records:AppRecord[];sharedReferences:{id:string}[]};
+    expect(records.some((row)=>row.id===fixture.ids.site)).toBeTruthy();
+    expect(records.some((row)=>row.id===fixture.ids.remote)).toBeFalsy();
+    expect([...records,...sharedReferences].some(row=>row.id===foreignOption)).toBeFalsy();
+    expect(sharedReferences.some(row=>row.id===sharedOption)).toBeTruthy();
+    expect((await page.request.get("/api/record",{params:{id:foreignOption}})).status()).toBe(404);
+
+    const local = await page.request.get("/api/record",{params:{id:fixture.ids.site}});
+    expect(local.ok()).toBeTruthy();
+    const otherLocation = await page.request.get("/api/record",{params:{id:fixture.ids.remote}});
+    expect(otherLocation.status()).toBe(404);
+    const reportDates = {from:"2026-01-01",through:"2026-12-31"};
+    const localReport = await page.request.get("/api/business-report",{params:{...reportDates,location:fixture.ids.site}});
+    expect(localReport.ok()).toBeTruthy();
+    const otherReport = await page.request.get("/api/business-report",{params:{...reportDates,location:fixture.ids.remote}});
+    expect(otherReport.status()).toBe(403);
+    const manualQueue = await page.request.post("/api/outbox/run",{data:{}});
+    expect(manualQueue.status()).toBe(403);
+    const invite = await page.request.post("/api/team",{data:{
+      role:"staff",name:"Synthetic staff invite",email:uniqueEmail("scope"),location:fixture.ids.remote,
+    }});
+    expect(invite.status()).toBe(403);
+    const exported = await page.request.get("/api/export",{params:{kind:"location"}});
+    const localSite = records.find((row)=>row.id===fixture.ids.site)!;
+    expect(exported.ok()).toBeTruthy();
+    const csv = await exported.text();
+    expect(csv).toContain(localSite.title);
+    expect(csv).not.toContain("North location");
+
+    await page.getByRole("button",{name:"Team access",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Team access"})).toBeVisible();
+    await expect(page.getByLabel("Location access")).toHaveValue(fixture.ids.site);
+    await expect(page.getByRole("option",{name:"All locations"})).toHaveCount(0);
+    await page.screenshot({path:"artifacts/scoped-team-access.png",animations:"disabled",fullPage:true});
+  } finally {
+    must(await db.from("app_records").delete().in("id",[foreignOption,sharedOption]));
+    must(await db.from("app_records").delete().in("id",[foreignActivity,sharedActivity]));
+    must(await db.from("app_profiles").update({role:"staff"}).eq("id",fixture.staff));
+  }
+});
+
 test("basic CSV preview, repeatable imports, and export through operator API",async ({page}) => {
   await signIn(page);
   const csv = 'import_key,title,email,notes\nfixture_csv,"Import QA Contact",import-qa@example.test,"Test, with punctuation"';
@@ -109,6 +168,122 @@ test("basic CSV preview, repeatable imports, and export through operator API",as
   const result = await page.request.get("/api/export?kind=customer");
   expect(result.ok()).toBeTruthy();
   expect(await result.text()).toContain("Import QA Contact");
+});
+
+testWithGuest("intake keeps anonymous enquiries separate from a returning guest account",async ({page,guest}) => {
+  const {admin,first,must} = await import("../../lib/database");
+  const title = "Contact review " + randomUUID().slice(0,8);
+  async function enquire(from:Page,requestTitle:string) {
+    const response = await from.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"enquiry",title:requestTitle,
+      offer:fixture.ids.activity,name:"Synthetic contact",email:fixture.guestEmail,phone:"+14155550134",smsConsent:false,
+      data:{question:"When does the trip start?"}}});
+    expect(response.status()).toBe(201);
+    return (await response.json() as {id:string}).id;
+  }
+  const anonymous = await enquire(guest,"Anonymous contact " + randomUUID().slice(0,8));
+  await signIn(page,fixture.guestEmail);
+  const verified = await enquire(page,title);
+  const workspace = await page.request.get("/api/workspace");
+  const {records} = await workspace.json() as {records:AppRecord[]};
+  expect(records.some((row) => row.id===verified)).toBe(true);
+  expect(records.some((row) => row.id===anonymous)).toBe(false);
+
+  const db = admin();
+  const row = first(must(await db.from("app_records").select("data").eq("id",verified).single()));
+  must(await db.from("app_records").update({data:{...row.data,intake_contact_state:"review"}}).eq("id",verified));
+  const view = () => page.request.get("/api/record",{params:{id:verified}});
+  expect((await view()).status()).toBe(404);
+  await signIn(guest);
+  await chooseRow(guest,"enquiry",title);
+  const confirm = dialog(guest).getByRole("checkbox",{name:"Confirm guest contact"});
+  await expect(confirm).toBeVisible();
+  await expect(dialog(guest).getByText(/Contact verification is pending/)).toBeVisible();
+  await dialog(guest).screenshot({path:"artifacts/guest-contact-review.png",animations:"disabled"});
+  await dialog(guest).getByRole("button",{name:"Create booking",exact:true}).click();
+  await dialog(guest).getByLabel("Status",{exact:true}).selectOption("waitlisted");
+  await dialog(guest).getByLabel("Departure",{exact:true}).selectOption(fixture.ids.spare);
+  const conversion = await save(guest,"Create booking");
+  expect(conversion.data.intake_contact_state).toBe("review");
+  expect((await page.request.get("/api/record",{params:{id:conversion.id}})).status()).toBe(404);
+  await dialog(guest).getByRole("button",{name:"Close record"}).click();
+  await chooseRow(guest,"enquiry",title);
+  const question = dialog(guest).getByLabel(/^Question/);
+  await question.fill("Synthetic draft question to keep separate.");
+  await confirm.check();
+  const attemptedSave = guest.waitForResponse((response) => new URL(response.url()).pathname==="/api/record" &&
+    response.request().method()==="POST");
+  await dialog(guest).getByRole("button",{name:"Save changes",exact:true}).click();
+  expect((await attemptedSave).status()).toBe(409);
+  await expect(question).toHaveValue("Synthetic draft question to keep separate.");
+  await question.clear();
+  const reconciled = await save(guest,"Save changes");
+  expect(reconciled.data.intake_contact_state).toBe("confirmed");
+  expect((await view()).status()).toBe(200);
+  const sms = await guest.request.post("/api/message",{data:{id:verified,channel:"sms",subject:"Synthetic enquiry",
+    body:"Synthetic message",link:false}});
+  expect(sms.status()).toBe(409);
+  expect((await sms.json()).code).toBe("CONSENT");
+});
+
+testWithGuest("transferring a booking replaces its guest links and pending messages",async ({page,guest}) => {
+  const {admin,first,integrationsMode,must} = await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
+  const {processMessages} = await import("../../lib/messages");
+  await signIn(page);
+  const created = await page.request.post("/api/record",{data:{kind:"reservation",title:"Synthetic guest transfer",status:"waitlisted",
+    data:{departure:fixture.ids.spare,quantity:1,guest_notes:"Synthetic first guest notes"}}});
+  expect(created.status()).toBe(201);
+  const unowned = await created.json() as AppRecord;
+  expect((await page.request.post("/api/share",{data:{id:unowned.id}})).status()).toBe(409);
+  const assigned = await page.request.post("/api/record",{data:{id:unowned.id,kind:unowned.kind,title:unowned.title,
+    version:unowned.version,data:{customer:fixture.ids.member}}});
+  expect(assigned.status()).toBe(200);
+  const assignedBooking = await assigned.json() as AppRecord;
+  const noted = await page.request.post("/api/record",{data:{id:assignedBooking.id,kind:assignedBooking.kind,title:assignedBooking.title,
+    version:assignedBooking.version,data:{guest_notes:"First guest's confirmed booking notes"}}});
+  expect(noted.status()).toBe(200);
+  const booking = await noted.json() as AppRecord;
+  const share = async () => {
+    const response = await page.request.post("/api/share",{data:{id:booking.id}});
+    expect(response.status()).toBe(200);
+    return (await response.json() as {url:string}).url.split("/").at(-1)!;
+  };
+  const view = (token:string) => guest.request.get("/api/portal",{params:{token}});
+  await page.goto("/workspace?record="+booking.id);
+  await expect(dialog(page).getByRole("heading",{name:booking.title})).toBeVisible();
+  const oldLink = (await openLink(page)).split("/").at(-1)!;
+  const oldView = await view(oldLink);
+  expect(oldView.status()).toBe(200);
+  expect((await oldView.json()).data.guest_notes).toBe("First guest's confirmed booking notes");
+  const subject = "Synthetic transfer notice";
+  const queueNotice = () => page.request.post("/api/message",{data:{id:booking.id,channel:"email",subject,body:"Synthetic update",
+    due:"2000-01-01T00:00:00.000Z"}});
+  expect((await queueNotice()).status()).toBe(201);
+  const db = admin();
+  const previousNotice = first(must(await db.from("app_messages").select("id,status").eq("record_id",booking.id).eq("subject",subject).single()));
+  expect(previousNotice.status).toBe("queued");
+  const lease = first(must(await db.rpc("app_claim_messages",{p_limit:1}))) as {id:string;attempts:number};
+  expect(lease.id).toBe(previousNotice.id);
+
+  await dialog(page).getByRole("button",{name:"Details",exact:true}).click();
+  await dialog(page).getByLabel("Customer",{exact:true}).selectOption(fixture.ids.other);
+  const changed = await save(page,"Save changes");
+  await dialog(page).getByRole("button",{name:"Customer tools",exact:true}).click();
+  await expect(dialog(page).getByLabel("Customer link",{exact:true})).toHaveCount(0);
+  expect((await view(oldLink)).status()).toBe(404);
+  const oldGuestAction = await guest.request.post("/api/portal",{data:{token:oldLink,command:"message",text:"Please send the meeting point."}});
+  expect(oldGuestAction.status()).toBe(404);
+  const newView = await view(await share());
+  expect(newView.status()).toBe(200);
+  expect((await newView.json()).data.guest_notes).toBeUndefined();
+  expect(must(await db.rpc("app_begin_message_delivery",{p_message:lease.id,p_attempt:lease.attempts}))).toBe(false);
+  const suppressed = first(must(await db.from("app_messages").select("status").eq("id",previousNotice.id).single()));
+  expect(suppressed.status).toBe("suppressed");
+  expect((await queueNotice()).status()).toBe(201);
+  await processMessages();
+  const currentNotice = first(must(await db.from("app_messages").select("recipient,status").eq("record_id",booking.id)
+    .eq("subject",subject).eq("guest_authority",changed.guest_authority).single()));
+  expect(currentNotice).toEqual({status:"simulated",recipient:fixture.otherEmail});
 });
 
 testWithGuest("category workflow from public form to a persisted outcome",async ({page,guest}) => {
@@ -232,6 +407,34 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
     await expect(guest).toHaveURL(/\/portal\//);
     await guest.getByRole("button",{name:"Sign waiver 1",exact:true}).click();
+    const token = new URL(guest.url()).pathname.split("/").at(-1)!;
+    const currentPortal = await guest.request.get("/api/portal",{params:{token}});
+    const {id:bookingId} = await currentPortal.json() as {id:string};
+    await signIn(page);
+    const workspace = await page.request.get("/api/workspace");
+    const {records} = await workspace.json() as {records:AppRecord[]};
+    const unsigned = records.find((row) => row.id===bookingId)!;
+    const termsUpdated = await page.request.post("/api/record",{data:{id:unsigned.id,kind:unsigned.kind,title:unsigned.title,
+      version:unsigned.version,data:{waiver_text:"Review the revised launch instructions before paddling."}}});
+    expect(termsUpdated.status()).toBe(200);
+    await guest.getByLabel("Participant 1 name",{exact:true}).fill("Avery Kayaker");
+    await guest.getByLabel("Your full name",{exact:true}).fill("Avery Kayaker");
+    await guest.getByLabel(/I agree to the waiver above/).check();
+    await guest.getByRole("button",{name:"Submit waiver",exact:true}).click();
+    await expect(guest.getByText("The waiver changed. Review the updated waiver before signing.",{exact:true})).toBeVisible();
+    await expect(guest.getByText("Review the revised launch instructions before paddling.",{exact:true})).toBeVisible();
+    await guest.getByRole("button",{name:"Sign waiver 1",exact:true}).click();
+    await guest.getByLabel(/I agree to the waiver above/).check();
+    const revised = await termsUpdated.json() as AppRecord;
+    const revisedAgain = await page.request.post("/api/record",{data:{id:revised.id,kind:revised.kind,title:revised.title,
+      version:revised.version,data:{waiver_text:"Review the waterfront safety briefing before paddling."}}});
+    expect(revisedAgain.status()).toBe(200);
+    await guest.getByRole("button",{name:"Request a change",exact:true}).click();
+    await guest.getByLabel("Message",{exact:true}).fill("Please confirm the launch location.");
+    await guest.getByRole("button",{name:"Send message",exact:true}).click();
+    await expect(guest.getByText("Review the waterfront safety briefing before paddling.",{exact:true})).toBeVisible();
+    await expect(guest.getByLabel(/I agree to the waiver above/)).toHaveCount(0);
+    await guest.getByRole("button",{name:"Sign waiver 1",exact:true}).click();
     await guest.screenshot({path:"artifacts/guest-waiver.png",animations:"disabled",fullPage:true});
     await guest.getByLabel("Participant 1 name",{exact:true}).fill("Avery Kayaker");
     await guest.getByLabel("Your full name",{exact:true}).fill("Avery Kayaker");
@@ -239,6 +442,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await guest.getByRole("button",{name:"Submit waiver",exact:true}).click();
     await expect(guest.getByText("Waiver signed.",{exact:true})).toBeVisible();
     await pay(guest,/^Pay for booking/);
+    await expect(guest.locator(".portal-card .status")).toHaveText("Confirmed");
     await guest.screenshot({path:"artifacts/confirmed-booking.png",animations:"disabled",fullPage:true});
     const unavailable = await guest.request.post("/api/intake",{data:{requestId:randomUUID(),mode:"reservation",
       offer:fixture.ids.offer, name:"Competing guest",email:uniqueEmail("competition"),data:{quantity:1}}});
@@ -248,8 +452,7 @@ testWithGuest("category workflow from public form to a persisted outcome",async 
     await expect(guest.getByRole("radio",{name:/Evening Harbor Kayak.*Sold out/})).toBeDisabled();
     await expect(guest.getByRole("radio",{name:/Weekend Harbor Kayak/})).toBeEnabled();
     await guest.screenshot({path:"artifacts/departure-availability.png",animations:"disabled",fullPage:true});
-    await signIn(page);
-    await chooseRow(page,"reservation","Booking · Evening Harbor Kayak");
+    await page.goto("/workspace?record="+bookingId);
     await dialog(page).getByLabel("Status",{exact:true}).selectOption("checked_in");
     const booking = await save(page,"Save changes");
     expect(booking.status).toBe("checked_in");
@@ -333,7 +536,8 @@ test("staff can run and export an operational report",async ({page})=>{
 });
 
 testWithGuest("a consented deposit and one signed automatic balance settle exactly once",async ({page,guest})=>{
-  const { admin }=await import("../../lib/database");
+  const { admin,first,integrationsMode,must }=await import("../../lib/database");
+  expect(integrationsMode()).toBe("demo");
   const db=admin();
   if(!["127.0.0.1","localhost"].includes(new URL(process.env.NEXT_PUBLIC_SUPABASE_URL??"").hostname))
     throw new Error("This payment test requires disposable local Supabase.");
@@ -352,9 +556,27 @@ testWithGuest("a consented deposit and one signed automatic balance settle exact
   expect(booking.ok(),await booking.text()).toBeTruthy();
   const {id,portal}=await booking.json();
   await guest.goto(portal);
-  await expect(guest.getByRole("checkbox",{name:/automatic balance payment/})).toBeVisible();
+  const consent = guest.getByRole("checkbox",{name:/automatic balance payment/});
+  await expect(consent).toBeVisible();
   await guest.screenshot({path:"artifacts/tour-balance.png",animations:"disabled",fullPage:true});
-  await guest.getByRole("checkbox",{name:/automatic balance payment/}).check();
+  await consent.check();
+  const before = first(must(await db.from("app_records").select("data,version").eq("id",id).single()));
+  must(await db.from("app_records").update({version:before.version+1,
+    data:{...before.data,balance_due_at:new Date(Date.now()-60000).toISOString()}}).eq("id",id));
+  await guest.getByRole("button",{name:/^Pay booking deposit/}).click();
+  await expect(guest.getByText("The automatic balance terms changed. Review the updated amount and date before agreeing.",{exact:true})).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  expect(must(await db.from("app_tour_balance_authority").select("state").eq("reservation_id",id).maybeSingle())).toBeNull();
+  await consent.check();
+  const revised = first(must(await db.from("app_records").select("data,version").eq("id",id).single()));
+  must(await db.from("app_records").update({version:revised.version+1,
+    data:{...revised.data,balance_due_at:new Date(Date.now()-120000).toISOString()}}).eq("id",id));
+  await guest.getByRole("button",{name:"Request a change",exact:true}).click();
+  await guest.getByLabel("Message",{exact:true}).fill("Please confirm the payment date.");
+  await guest.getByRole("button",{name:"Send message",exact:true}).click();
+  await expect(guest.getByText("Your message was shared.",{exact:true})).toBeVisible();
+  await expect(consent).not.toBeChecked();
+  await consent.check();
   await pay(guest,/^Pay booking deposit/);
   const authority=await db.from("app_tour_balance_authority").update({state:"ready",provider_customer:"cus_synthetic",provider_method:"pm_synthetic"})
     .eq("reservation_id",id).eq("state","awaiting_deposit").select("reservation_id").single();
@@ -379,28 +601,91 @@ testWithGuest("a consented deposit and one signed automatic balance settle exact
   expect(state.data?.data.paid_cents).toBe(state.data?.amount_cents);
 });
 
-testWithGuest("a mixed party uses one coupon redemption and can pay later",async ({page,guest})=>{
+testWithGuest("a mixed party uses one coupon redemption during paid checkout",async ({page,guest})=>{
   await signIn(page);
   async function make(kind:string,title:string,data:Record<string,unknown>,status:string) {
     const response=await page.request.post("/api/record",{data:{kind,title,data,status}});
     expect(response.ok(),await response.text()).toBeTruthy();
     return await response.json() as AppRecord;
   }
-  const tour=await make("activity","Synthetic group tour",{location:fixture.ids.site,type:"Tour",public:true,allow_pay_later:true},"active");
+  const tour=await make("activity","Synthetic group tour",{location:fixture.ids.site,type:"Tour",public:true,auto_waitlist:true},"active");
   const departure=await make("departure","Synthetic group departure",{activity:tour.id,location:fixture.ids.site,
     starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:8,amount:"45",public:true},"open");
   const adult=await make("ticket_tier","Adult",{activity:tour.id,amount:"40",public:true},"active");
   const youth=await make("ticket_tier","Youth",{activity:tour.id,amount:"22",public:true},"active");
   await make("coupon","One group promotion",{activity:tour.id,code:"ONESALE",percent:10,redemption_cap:1},"active");
   const request=(email:string)=>guest.request.post("/api/intake",{data:{mode:"reservation",requestId:randomUUID(),offer:departure.id,
-    name:"Avery Tour Group",email,payLater:true,data:{tier_lines:[adult.id+":2",youth.id+":1"],coupon:"ONESALE"}}});
+    name:"Avery Tour Group",email,waitlist:true,data:{tier_lines:[adult.id+":2",youth.id+":1"],coupon:"ONESALE"}}});
   const attempts=await Promise.all([1,2].map(()=>request(uniqueEmail("group"))));
   expect(attempts.map(response=>response.ok()).sort()).toEqual([false,true]);
+  expect((await attempts.find(response=>!response.ok())!.json()).code).toBe("COUPON_LIMIT");
   const accepted=await attempts.find(response=>response.ok())!.json();
-  expect(accepted.status).toBe("confirmed");
+  expect(accepted.status).toBe("pending");
   await guest.goto(accepted.portal);
   await expect(guest.getByText("2 × Adult · 1 × Youth",{exact:true})).toBeVisible();
-  await expect(guest.getByRole("button",{name:/Pay remaining balance.*91\.80/})).toBeVisible();
+  await expect(guest.getByRole("button",{name:/Pay for booking.*91\.80/})).toBeVisible();
+});
+
+testWithGuest("a narrow booking form retries availability and offers an explicit waitlist",async ({page,guest})=>{
+  await signIn(page);
+  async function make(kind:string,title:string,data:Record<string,unknown>,status:string) {
+    const response=await page.request.post("/api/record",{data:{kind,title,data,status}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const title="WaterfrontPaddlingAdventureWithAnExtraordinarilyLongDepartureName";
+  const activity=await make("activity","Waterfront paddling",{public:true,auto_waitlist:true},"active");
+  const departure=await make("departure",title,{activity:activity.id,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,
+    public:true,capacity:1,amount:"45"},"open");
+  await make("ticket_tier","Adult paddler",{activity:activity.id,amount:"40",public:true},"active");
+  await guest.setViewportSize({width:320,height:760});
+  await guest.route(/\/api\/public(?:\?|$)/,route=>route.fulfill({status:503,json:{error:"Availability is temporarily unavailable."}}),{times:1});
+  await guest.goto("/request?mode=reservation&offer="+departure.id);
+  await expect(guest.getByRole("alert").filter({hasText:"Availability is temporarily unavailable."})).toBeVisible();
+  const email=uniqueEmail("waitlist");
+  await contact(guest,"Avery Paddler",email);
+  await guest.getByRole("button",{name:"Retry availability"}).click();
+  await expect(guest.getByLabel("Email",{exact:true})).toHaveValue(email);
+  const offer=guest.locator(".offer").filter({hasText:title});
+  await expect(offer.getByText("$45.00",{exact:true})).toBeVisible();
+  await guest.getByRole("spinbutton",{name:/Adult paddler/}).fill("2");
+  const guests=guest.getByLabel("Guests",{exact:true});
+  await expect(guests).toHaveValue("2");
+  await expect(guests).toHaveAttribute("readonly","");
+  const waitlist=guest.getByRole("checkbox",{name:"Join the waitlist if this time is full"});
+  await expect(waitlist).not.toBeChecked();
+  await expect(guest.getByRole("button",{name:"Reserve places"})).toBeDisabled();
+  await waitlist.check();
+  const join=guest.getByRole("button",{name:"Join waitlist",exact:true});
+  for (const width of [320,390]) {
+    await guest.setViewportSize({width,height:760});
+    expect(await guest.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    for (const element of [offer.getByText("$45.00",{exact:true}),join]) {
+      const bounds=await element.boundingBox();
+      expect(bounds!.x).toBeGreaterThanOrEqual(0);
+      expect(bounds!.x+bounds!.width).toBeLessThanOrEqual(width);
+    }
+    await guest.screenshot({path:`artifacts/public-intake-${width}.png`,animations:"disabled",fullPage:true});
+  }
+  const receipt = guest.waitForResponse(response=>new URL(response.url()).pathname === "/api/intake" && response.request().method()==="POST");
+  await join.click();
+  await expect(guest.locator(".portal-card .status")).toHaveText("Waitlisted");
+  const saved = await receipt;
+  const bookingId=(await saved.json()).id;
+  const workspace=await page.request.get("/api/workspace");
+  const current=(await workspace.json()).records.find((row:AppRecord)=>row.id===bookingId);
+  const renamed=await page.request.post("/api/record",{data:{id:bookingId,kind:"reservation",title:"Reviewed waitlist request",version:current.version}});
+  expect(renamed.ok(),await renamed.text()).toBeTruthy();
+  const closed = await page.request.post("/api/record",{data:{id:departure.id,kind:departure.kind,
+    title:departure.title,version:departure.version,status:"closed"}});
+  expect(closed.ok(),await closed.text()).toBeTruthy();
+  const retry = await guest.request.post("/api/intake",{data:saved.request().postDataJSON()});
+  expect(retry.status()).toBe(201);
+  expect(await retry.json()).toEqual(await saved.json());
+  const details=await page.request.get("/api/record",{params:{id:bookingId}});
+  expect(details.ok()).toBeTruthy();
+  const notices=(await details.json()).messages.filter((row:{dedup_key?:string})=>row.dedup_key?.endsWith(":public-intake"));
+  expect(notices).toHaveLength(1);
 });
 
 test("calendar and departures use public inventory math after a shared resource is booked",async ({page})=>{
@@ -448,6 +733,28 @@ test("calendar and departures use public inventory math after a shared resource 
   await page.getByLabel("Activity",{exact:false}).selectOption(activity.id);
   await page.getByLabel("Departure seats").selectOption("open");
   await expect(page.locator(".table-record").filter({hasText:"Bay photo tour"})).toContainText("2 seats left");
+});
+
+testWithGuest("an existing guest can move within an unpublished trip",async ({page,guest})=>{
+  await signIn(page);
+  async function make(kind:string,title:string,status:string,data:Record<string,unknown>) {
+    const response=await page.request.post("/api/record",{data:{kind,title,status,data}});
+    expect(response.ok(),await response.text()).toBeTruthy();
+    return await response.json() as AppRecord;
+  }
+  const location=fixture.ids.site;
+  const activity=await make("activity","Private paddling group","active",{location,public:false,allow_guest_moves:true});
+  const departure={location,activity:activity.id,starts_at:fixture.unusedAt,ends_at:fixture.unusedEnd,capacity:4,amount:"25",public:true};
+  const original=await make("departure","Original private departure","open",departure);
+  const replacement=await make("departure","Alternative private departure","open",departure);
+  const booking=await make("reservation","Private group booking","confirmed",
+    {location,departure:original.id,customer:fixture.ids.member,quantity:1});
+  await signIn(guest,fixture.guestEmail);
+  const choices=await guest.request.get("/api/tour/guest/move",{params:{id:booking.id}});
+  expect(choices.ok(),await choices.text()).toBeTruthy();
+  expect((await choices.json()).map((item:{id:string})=>item.id)).toEqual([replacement.id]);
+  const moved=await guest.request.post("/api/tour/guest/move",{data:{id:booking.id,version:booking.version,departure:replacement.id}});
+  expect(moved.status()).toBe(200);
 });
 
 test("trend totals split booked travel, receipts, and refunds delivered out of order",async ({page})=>{
@@ -549,7 +856,18 @@ testWithGuest("trip questions are validated, retained privately, and the guest c
   await guest.getByRole("checkbox",{name:"Pay later",exact:true}).check();
   await guest.getByRole("group",{name:"Trip questions"}).scrollIntoViewIfNeeded();
   await guest.screenshot({path:"artifacts/trip-booking-questions.png",animations:"disabled",fullPage:true});
-  await guest.getByRole("button",{name:"Reserve places",exact:true}).click();
+  await guest.getByRole("button",{name:"Request Pay Later",exact:true}).click();
+  await expect(guest.getByText("The operator will review this request before reserving places.")).toBeVisible();
+  const token=new URL(guest.url()).pathname.split("/").at(-1)!;
+  const portal=await (await guest.request.get("/api/portal?token="+token)).json();
+  expect(portal.status).toBe("requested");
+  expect(portal.payments).toEqual([]);
+  const availability=(await (await guest.request.get("/api/public")).json()).catalog.reservation;
+  expect(availability.find((row:{id:string})=>row.id===departure.id).available).toBe(3);
+  await page.goto("/workspace?record="+portal.id);
+  await dialog(page).getByLabel("Status",{exact:true}).selectOption("confirmed");
+  expect((await save(page,"Save changes")).status).toBe("confirmed");
+  await guest.reload();
   const calendar=guest.getByRole("button",{name:"Download calendar event",exact:true});
   await expect(calendar).toBeVisible();
   const [download]=await Promise.all([guest.waitForEvent("download"),calendar.click()]);
@@ -558,8 +876,6 @@ testWithGuest("trip questions are validated, retained privately, and the guest c
   expect(contents).toContain("DTSTART:"+new Date(departure.starts_at!).toISOString().replace(/[-:]/g,"").replace(".000Z","Z"));
   expect(contents).not.toContain(email);
   expect(contents).not.toContain(name);
-  const token=new URL(guest.url()).pathname.split("/").at(-1)!;
-  const portal=await (await guest.request.get("/api/portal?token="+token)).json();
   expect(portal.data.booking_answers).toBeUndefined();
   expect((await guest.request.get("/api/workspace")).status()).toBe(401);
   await put({kind:"activity",id:activity.id,title:activity.title,version:activity.version,

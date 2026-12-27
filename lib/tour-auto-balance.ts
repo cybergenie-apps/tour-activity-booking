@@ -1,29 +1,35 @@
 import Stripe from "stripe";
 import { admin,integrationsMode,must } from "./database";
 import { portalRecord } from "./intake";
-import { numberValue,stringValue,type AppRecord } from "./model";
-import { queueMessage } from "./messages";
-import { recordById } from "./records";
+import { numberValue,stringValue,type AppRecord,type BalanceConsent } from "./model";
+import { messageContact,queueMessage } from "./messages";
+import { entityFor,recordById } from "./records";
+import { allowedPayments } from "./payment-rules";
 import { AppError } from "./validation";
 
 export function tourAutoEnabled() {
   const mode=integrationsMode();
   return mode==="demo" || mode==="live" && process.env.TOUR_AUTO_CHARGE_ENABLED==="true";
 }
+export function tourBalanceOffer(row:AppRecord):BalanceConsent|null {
+  if (row.kind!=="reservation" || row.data.auto_balance_offer!==true || !tourAutoEnabled()) return null;
+  const deposit = allowedPayments(entityFor(row.kind),row).find((rule) => rule.purpose==="deposit");
+  const due = stringValue(row.data.balance_due_at);
+  const amount = deposit ? row.amount_cents-numberValue(row.data.paid_cents)-deposit.amount : 0;
+  return amount>0 && due ? {amount,due} : null;
+}
+
 export async function autoBalanceView(row:AppRecord) {
   if(row.kind!=="reservation")return undefined;
   const authority=must(await admin().from("app_tour_balance_authority").select("state").eq("reservation_id",row.id).maybeSingle());
-  const offer=tourAutoEnabled() && row.status==="pending" && row.data.auto_balance_offer===true;
+  const offer=tourBalanceOffer(row);
   if(!authority&&!offer)return undefined;
-  return {state:authority?.state??null,offer,amount:Math.max(0,row.amount_cents-numberValue(row.data.booking_deposit)),
-    due:stringValue(row.data.balance_due_at)};
+  return {state:authority?.state??null,offer:!!offer,amount:offer?.amount??0,due:offer?.due??""};
 }
 export async function cancelAutoBalance(token:string) {
   const db=admin();
   const row=await portalRecord(db,token);
-  const changed=must(await db.from("app_tour_balance_authority").update({state:"revoked",provider_customer:null,provider_method:null})
-    .eq("reservation_id",row.id).in("state",["awaiting_deposit","ready"]).select("state"));
-  if(!changed?.length)throw new AppError("This automatic charge is unavailable or already processing.",409);
+  must(await db.rpc("app_revoke_guest_balance",{p_record:row.id,p_authority:row.guest_authority}));
   return {status:"revoked"};
 }
 
@@ -60,8 +66,8 @@ export async function processTourAutoBalances() {
       if(state!=="fallback")return;
       const row=await recordById(db,job.reservation_id);
       if(row.status!=="confirmed"||!row.starts_at||!row.customer_id)return;
-      const contact=await recordById(db,row.customer_id);
-      if(contact.data.email)await queueMessage(row,{channel:"email",subject:"Please pay your remaining booking balance",
+      const contact=await messageContact(db,row);
+      if(contact?.email)await queueMessage(row,{channel:"email",subject:"Please pay your remaining booking balance",
         body:"The scheduled charge could not be completed. Open your booking to pay the remaining balance.",
         link:true,expectedStart:row.starts_at,dedup:"tour-auto-fallback:"+job.charge_id,messageType:"automatic_fallback"});
     }

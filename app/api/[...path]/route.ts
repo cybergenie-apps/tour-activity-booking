@@ -8,11 +8,11 @@ import { timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { offlinePayment, reverseOfflinePayment } from "@/lib/offline-payments";
 import { admin, appOrigin, integrationsMode, must } from "@/lib/database";
-import { actor, appResponse, authClient, jsonBody, route, sameOrigin } from "@/lib/http";
+import { actor, appResponse, authClient, jsonBody, optionalActor, route, sameOrigin } from "@/lib/http";
 import { portalAction, portalRecord, portalView, publicCatalog, submitIntake } from "@/lib/intake";
 import { handleTwilioSms, handleTwilioStatus, processMessages, queueMaintenanceAlert, queueMessage, queueUpdate } from "@/lib/messages";
 import { handleTwilioVoice } from "@/lib/twilio";
-import { isOperator,paymentPurposes, type Profile } from "@/lib/model";
+import { scopedLocation,sharedReferenceKinds,isOperator,paymentPurposes, type Profile } from "@/lib/model";
 import { exportRecords, fileDownload, importRecords, inviteTeam, processScheduledRecords, publishUpdates,
   recordDetails, shareRecord, teamDirectory, uploadFile } from "@/lib/operations";
 import { beginCheckout, completeDemoPayment, handleStripeWebhook, manageSubscription, refundPayment } from "@/lib/payments";
@@ -24,7 +24,8 @@ export const maxDuration = 60;
 
 type Context = {params:Promise<{path:string[]}>};
 const token = z.string().min(32).max(128);
-const checkoutSchema = z.object({id:uuid.optional(),token:token.optional(),purpose:z.enum(paymentPurposes),saveMethod:z.boolean().default(false)});
+const checkoutSchema = z.object({id:uuid.optional(),token:token.optional(),purpose:z.enum(paymentPurposes),saveMethod:z.boolean().default(false),
+  balanceConsent:z.object({amount:z.number().int().positive(),due:z.iso.datetime({offset:true})}).optional()});
 const completeSchema = z.object({id:uuid.optional(),token:token.optional(),payment:uuid});
 const readToken = (url:URL) => parse(token,url.searchParams.get("token"));
 
@@ -37,10 +38,14 @@ async function handleGet(request:Request, path:string[]) {
       return appResponse({ok:true});
     case "workspace": {
       const profile = await actor();
-      const [records,team] = await Promise.all([listWorkspace(profile),teamDirectory(profile)]);
+      const location = scopedLocation(profile);
+      const sharedChoices = isOperator(profile) && location
+        ? admin().rpc("app_shared_reference_choices",{p_location:location,p_kinds:sharedReferenceKinds}).then(must)
+        : [];
+      const [records,team,sharedReferences] = await Promise.all([listWorkspace(profile),teamDirectory(profile),sharedChoices]);
       const seats=isOperator(profile)?await departureSeats(admin(),records.filter(row=>row.kind==="departure"&&row.status==="open")
         .map(row=>row.id)):{};
-      return appResponse({profile,records,team,seats,zone:defaultZone,mode:integrationsMode()});
+      return appResponse({profile,records,team,sharedReferences,seats,zone:defaultZone,mode:integrationsMode()});
     }
     case "tour/guest/move": return appResponse(await guestMoveChoices(await actor(),parse(uuid,url.searchParams.get("id"))));
     case "business-report": return appResponse(await businessReport(await actor(),url.searchParams));
@@ -51,8 +56,12 @@ async function handleGet(request:Request, path:string[]) {
       assertReader(profile,row);
       return appResponse(row);
     }
-    case "public":
-      return appResponse(await publicCatalog());
+    case "public": {
+      const offer = url.searchParams.get("offer");
+      const mode = url.searchParams.get("mode");
+      const selection = offer && mode && uuid.safeParse(offer).success ? {mode,id:offer.toLowerCase()} : undefined;
+      return appResponse(await publicCatalog({selection}));
+    }
     case "portal": {
       const db = admin();
       return appResponse(await portalView(db,await portalRecord(db,readToken(url))));
@@ -144,8 +153,7 @@ async function handlePost(request:Request, path:string[]) {
   if (action === "auth") return doAuth(input);
   if (action === "intake") {
     const data = parse(intakeSchema,input);
-    const saved = await submitIntake(data);
-    const row = await recordById(admin(),saved.id);
+    const {record:row,...saved} = await submitIntake(data,await optionalActor());
     const notices = await Promise.allSettled([queueUpdate(row,"public-intake"),queueMaintenanceAlert(row)]);
     if (notices.some((result)=>result.status==="rejected")) console.warn("Could not queue a public intake notification");
     return appResponse(saved,201);
@@ -189,12 +197,13 @@ async function handlePost(request:Request, path:string[]) {
       return appResponse(visibleRecord(profile,row),body.id ? 200 : 201);
     }
     case "share": {
-      const body = parse(z.object({id:uuid}),input);
-      return appResponse(await shareRecord(profile,body.id));
+      const body = parse(z.object({id:uuid,guestAuthority:z.number().int().positive().optional()}),input);
+      return appResponse(await shareRecord(profile,body.id,body.guestAuthority));
     }
     case "message": {
       const body = parse(z.object({id:uuid,channel:z.enum(["sms","email"]),subject:z.string().trim().min(1).max(150),
-        body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional()}),input);
+        body:z.string().trim().min(1).max(3200),link:z.boolean().default(true),due:z.iso.datetime({offset:true}).optional(),
+        guestAuthority:z.number().int().positive().optional()}),input);
       const row = await recordById(admin(),body.id);
       return appResponse(await queueMessage(row,body,profile),201);
     }
@@ -215,6 +224,7 @@ async function handlePost(request:Request, path:string[]) {
     }
     case "outbox/run": {
       assertOperator(profile);
+      if (scopedLocation(profile)) throw new AppError("An operator with access to all locations can process the queue.",403,"ACCESS");
       if (integrationsMode() !== "demo") throw new AppError("Scheduled processing is configured on the host.",403);
       return appResponse({...await processScheduledRecords(),...await processMessages()});
     }

@@ -117,9 +117,9 @@ small { font-size:.8rem; color:var(--muted); }
 .catalog-group legend { font-family:"Manrope Variable",sans-serif;font-size:1.08rem;font-weight:800; margin-bottom:10px; }
 .offer { display:flex;gap:9px;align-items:center;min-height:57px; padding:9px 10px;border:1px solid var(--line);border-radius:10px;cursor:pointer; }
 .offer:hover,.offer.chosen { border-color:var(--accent);background:color-mix(in srgb,var(--accent) 5%,white); }
-.offer>span:nth-child(2) { flex:1; }
+.offer>span:nth-child(2) { flex:1; min-width:0; overflow-wrap:anywhere; }
 .offer small { display:block; }
-.offer-summary { text-align:right; white-space:nowrap; }
+.offer-summary { flex:none; text-align:right; white-space:nowrap; }
 .offer-availability { font-weight:650; }
 .offer[data-sold-out="true"] { background:var(--wash); cursor:default; }
 .offer[data-sold-out="true"]:hover { border-color:var(--line); }
@@ -346,6 +346,10 @@ tbody tr:hover { background:#f8faf8; }
 .trip-media { position: relative; min-height: 185px; aspect-ratio: 16 / 10; overflow: hidden; }
 .trip-media img { object-fit: cover; }
 .trip-itinerary { white-space: pre-line; }
+.trip-index h1,.trip-card h2,.trip-departure>span { overflow-wrap:anywhere; }
+.trip-departure { grid-template-columns:minmax(0,1fr) minmax(0,8rem) auto; }
+.trip-departure small { display:block; }
 @media(max-width: 640px) { .trip-filter { grid-template-columns: 1fr; } }
+@media(max-width: 420px) { .trip-departure { grid-template-columns:minmax(0,1fr) auto; } }
 
 .manifest-signature { display: block; margin-top: .2rem; white-space: nowrap; }

@@ -34,9 +34,9 @@ Self-hostable booking for tours, activities, and rentals. Start with the synthet
 
 ## Live departure availability
 
-The public booking form shows remaining spots for each departure. The number accounts for the departure limit, overlapping shared equipment and guide allocations, and checkout holds that have yet to expire. Sold-out departures remain visible so guests can compare dates, with selection disabled.
+The public booking form shows remaining spots for each departure. The count accounts for the departure limit, shared equipment, guide allocations, and active checkout holds. Guests can select a full departure when it offers a waitlist.
 
-The guest count respects the selected departure’s remaining spots. When availability changes between loading the form and sending the request, the app checks capacity again as it creates the hold and refreshes the choices after a capacity error. Unpaid holds free their allocation when their hold expires.
+For mixed tickets, the guest count is the total from the selected tiers. Guests can opt into the waitlist when their party exceeds the remaining spots and the operator enabled it. Checkout rechecks capacity before creating a hold. The form can refresh availability while keeping contact details, and unpaid checkout holds release their places when they expire.
 
 ## Workflow screenshots
 
@@ -116,13 +116,21 @@ The guest can book at the departure’s base price or enter counts across publis
 
 Mark an activity as published and enter a destination, itinerary and accessible photo descriptions. Guests can filter **Explore trips**, see open departures and ask about an individual trip. The operator can reply and convert an enquiry into a reservation from **Trip enquiries**.
 
-Configure fixed or percentage deposits on an activity and specify when the balance is due. If enabled, guests can choose **Pay later** and reserve capacity while the booking remains unpaid. Use the booking’s balance payment link or record an offline tender at the desk. An operator can enable automatic card reuse and offer it during deposit checkout. The guest must agree to the amount cap and charge date. The booking link includes an option to turn the charge off before it starts.
+Configure fixed or percentage deposits on an activity and specify when the balance is due. If enabled, guests can choose **Pay later**. A signed-in guest whose account matches the booking contact can reserve capacity immediately. A public Pay Later or free booking from an unverified contact appears as **Requested** in Bookings. The operator can confirm it if places are available. When confirmed, use the balance payment link or record an offline tender. An operator can enable automatic card reuse during deposit checkout. The guest must agree to the amount cap and charge date, and can turn off the charge through the booking link before it starts.
+
+Guests review updated terms before signing a changed waiver or agreeing to a changed automatic balance. A posted receipt reduces the amount still due. The automatic payment never exceeds the amount the guest approved, including when a receipt is reversed later. Resolve an active checkout before changing the booking price. If a Stripe payment settles for an earlier amount, it appears for reconciliation. Resolve existing allocations before changing a departure's equipment or guide pools.
+
+The upgrade withdraws older unused automatic-balance permissions because the previous version did not always capture the displayed limit. Guests can pay the balance manually. The app can check a known Stripe intent from an earlier attempt. Attempts with an unknown outcome stay in payment review until the installation operator can reconcile them.
 
 Guests can book multiple traveler types in one party. The booking link records each participant’s waiver separately, including the participant, signer and terms revision. Required signatures are checked at check-in. The manifest shows waiver completion for each party.
 
 Invite a guest to the matching contact through **Team access** for verified access to their bookings. If moves are enabled, the guest can move a matching-price booking to an available departure. Price changes remain requests for staff review.
 
-Enable a waitlist on eligible activities. The scheduled job offers a canceled or released seat to the earliest eligible party that fits. The booking form distinguishes a full departure with a waitlist from an unavailable departure.
+Anonymous requests keep the contact details and text consent provided with that request. To reconcile a booking or enquiry with a guest account, verify the guest, select their contact on the record, and select **Confirm guest contact**. This enables messaging and guest account access. An operator needs access to both records. Ask an operator with access to all locations to verify an older contact that has no assigned location. Earlier public requests with an uncertain contact require verification before messaging, guest account access, or automatic waitlist promotion. Reconciliation keeps text messages off unless the request and the verified contact have both opted in for the same number.
+
+Changing the guest invalidates previous guest links, suppresses notices that have yet to start delivery, and revokes unused automatic payment permission. A checkout that has reached the payment provider or a charge still in progress requires reconciliation before reassignment. Transfer bookings with required waivers before check-in so the new guest can sign. Confirm the guest contact before writing any new notes or sharing a new link. Previous guest text and signatures remain in the installation for audit. Older records with uncertain ownership require a verified contact and a fresh link. An upcoming party may need to sign again before check-in if its earlier signatures cannot be attributed.
+
+Enable a waitlist on eligible activities. The scheduled job offers a canceled or released seat to the earliest eligible party that fits. Unverified contacts on free waitlists need operator review before confirmation. Within 15 minutes, the app limits submissions by email and, for signed-in guests, by account. The limit is 12 public forms and up to four unresolved unverified bookings for one departure. Each departure accepts up to 24 unverified requests awaiting review or waitlist offers in that window. Retrying an existing submission returns the same booking.
 
 Publish **Guest email templates** to customize booking confirmation, cancellation, payment or reminder emails. Preview supported variables before publishing. The queued message retains its content and template revision. **Reports** breaks down bookings, capacity, and booked value by departure date. Receipts use payment dates. Refunds use the provider's event date or the date of an offline reversal, including when Stripe delivers partial refund events out of order. Group daily or monthly trends by trip or destination and download the summary or underlying rows.
 

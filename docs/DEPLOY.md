@@ -55,6 +55,8 @@ Import a repository owned by your personal account, or deploy a source copy with
 
 For a first install, create a new Supabase project. The migration files in `supabase/migrations/` set up the app schema, private file storage, and access policies. Use a separate project for any preview with persistent data.
 
+When upgrading an existing installation with automatic balance payments enabled, pause scheduled processing and let active worker requests finish before applying the consent migration. Resume scheduled processing after the new app version is running. Review any unresolved earlier attempts in the payment and provider history.
+
 1. From the repository root, run `npm ci` to install the pinned Supabase CLI. Authenticate with `npm exec supabase -- login`. For unattended setup, supply `SUPABASE_ACCESS_TOKEN` through the operator's secret store instead. Use the exact project reference from the Supabase dashboard and disable user self-signup in that project's Auth settings.
 
    ```sh
@@ -71,6 +73,10 @@ For a first install, create a new Supabase project. The migration files in `supa
 6. Confirm a staff login, an unrelated user's denied access, the main public-to-workspace workflow, and storage access before go-live. Use a test recipient you control, a Stripe test card, and a test phone number with consent to verify your own provider accounts. A successful local test does not establish live provider delivery. Confirm Vercel logs for cron and use the record's Customer tools tab to see accepted or failed notifications.
 7. Follow the [recovery guide](RECOVERY.md) to back up the database and private attachments and rehearse a restore before upgrading. Rotate server secrets in the provider dashboards and the deployed environment. Keep preview and production keys separate.
 
+#### Public search discovery
+
+Search indexing starts disabled. After verifying your public HTTPS domain and publishing the intended trip content, set `PUBLIC_INDEXING=enabled` on the production installation. Set `APP_URL` to the same HTTPS origin. The landing page, unfiltered trip directory and published trip details then emit canonical URLs. Check that `/robots.txt` points to `/sitemap.xml` and that the sitemap includes your published trips. Development, preview, demo, filtered results, sign-in, transactional pages and the booking widget continue to emit `noindex`. To sell a public departure, publish both the active trip and the open departure.
+
 #### Configure Twilio
 
 1. Use a number you control in the Twilio account for this installation. Set the E.164 number in `TWILIO_PHONE_NUMBER` and its owning account SID in `TWILIO_ACCOUNT_SID`. For business texts, complete the applicable sender registration. For U.S. 10DLC, associate the number with the Messaging Service for the approved campaign. [Twilio sender registration](https://www.twilio.com/docs/messaging/compliance/a2p-10dlc)
@@ -79,7 +85,7 @@ For a first install, create a new Supabase project. The migration files in `supa
 4. For optional voice forwarding, set `TWILIO_VOICE_FORWARD_TO` to the separate business phone that should ring. Configure the voice-capable Twilio number's incoming voice webhook to POST to `https://YOUR_APP_HOST/api/webhooks/twilio/voice`. Leave the forwarding value blank to disable forwarding.
 5. Enable `INTEGRATIONS_MODE=live` when you are ready to test the configured account. Use numbers you control with recorded app consent. Send a text and inspect its delivery status, reply from the receiving phone, then send STOP and verify that the app blocks a new text. Send START and verify that an eligible text can be queued again. Call the Twilio number if you enable forwarding. The local demo simulates these flows. [Twilio test credential limits](https://www.twilio.com/docs/iam/test-credentials)
 
-The app requires recorded contact consent at queueing and delivery. STOP blocks future texts even when the sender has no matching record. A signed Advanced Opt-Out `START` event with a newer verified Twilio receive time lifts the carrier-related block. The contact's own consent setting still applies. If Twilio reports STOP and START in the same second, STOP wins. If the app cannot verify a START, the block stays active. Confirm message read access and check the webhook delivery in the Twilio Console before retrying.
+The app checks consent at queueing and delivery. A signed-in guest's public request uses the opt-in they supplied with that request. An anonymous request also checks the current consent and number on its separate contact. Other messages use the contact's consent setting. STOP blocks future texts even when the sender has no matching record. A signed Advanced Opt-Out `START` event with a newer verified Twilio receive time lifts the carrier-related block, with the app's consent rules still in effect. If Twilio reports STOP and START in the same second, STOP wins. If the app cannot verify a START, the block stays active. Confirm message read access and check the webhook delivery in the Twilio Console before retrying.
 
 Enable retries for temporary server errors on the incoming SMS webhook. If you configure retry behavior in the webhook URL, append `#rc=2&rp=ct,rt,5xx` there. Keep `APP_URL` set to the HTTPS origin. [Twilio webhook retries](https://www.twilio.com/docs/usage/webhooks/webhooks-connection-overrides#retry-policy)
 

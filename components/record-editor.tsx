@@ -4,7 +4,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { TourTemplatePreview } from "./tour-template-preview";
 import type { AppRecord, Charge, Conversion, Entity, EventRow, FileRow, MessageRow, PaymentPurpose, PortalView, Profile, RecordDraft } from "@/lib/model";
-import { allowedStates, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
+import { allowedStates, guestFieldVisible, scopedLocation, isOperator, labelFor, numberValue, stringValue } from "@/lib/model";
 import { allowedPayments } from "@/lib/payment-rules";
 import { OfflineReceipts } from "./offline-receipts";
 import { centsInput, fieldToDraft } from "@/lib/validation";
@@ -14,6 +14,7 @@ import {
 
 type Props = {
   entity:Entity;record?:AppRecord;initial?:RecordDraft;records:AppRecord[];people:Profile[];profile:Profile;zone:string;mode:string;
+  sharedReferences?:Pick<AppRecord,"id"|"title"|"kind"|"amount_cents">[];
   onClose:()=>void;onSave:(row:AppRecord)=>Promise<void>;onConvert:(row:AppRecord,action:Conversion)=>void;
   onOpen:(row:AppRecord)=>void;reload:()=>Promise<unknown>;
 };
@@ -21,26 +22,40 @@ type Details = {participants?:PortalView["participants"];files:FileRow[];events:
 type Checkout = {payment:string;amount:number;mode:"demo" | "stripe";url:string|null};
 
 function beginning(entity:Entity,record?:AppRecord,initial?:RecordDraft) {
-  return {...Object.fromEntries(entity.fields.map((field) => [field.key,record?.data[field.key] !== undefined
+  return {...Object.fromEntries(entity.fields.map((field) => [field.key,record && guestFieldVisible(record,field.key) && record.data[field.key] !== undefined
     ? fieldToDraft(field,record.data[field.key]) : defaultValue(field)])),...initial?.data};
 }
 
 import { EmbedSettings } from "./embed-settings";
 import { savedBookingAnswers } from "@/lib/booking-questions";
 
-export function RecordEditor({entity,record,initial,records,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
+export function RecordEditor({entity,record,initial,records,sharedReferences,people,profile,zone,mode,onClose,onSave,onConvert,onOpen,reload}:Props) {
   const dialog = useRef<HTMLDialogElement>(null);
+  function referenceChoices(field:Entity["fields"][number]) {
+    const shared = sharedReferences?.filter((row)=>row.kind===field.target) ?? [];
+    if (!shared.length) return undefined;
+    const local = records.filter((row)=>row.kind===field.target&&!["archived","inactive"].includes(row.status));
+    return [...local,...shared].map(({id,title,amount_cents})=>({
+      id,title:field.type==="tiers" ? title+" · "+Money(amount_cents) : title,
+    })).sort((a,b)=>a.title.localeCompare(b.title));
+  }
   const [tab,setTab] = useState("details");
   const [openedAt]=useState(()=>Date.now());
   const [title,setTitle] = useState(record?.title ?? initial?.title ?? "");
   const [status,setStatus] = useState(record?.status ?? initial?.status ?? entity.states[0]);
   const [data,setData] = useState<Record<string,unknown>>(() => beginning(entity,record,initial));
+  const guestTextKey = entity.key==="reservation" ? "guest_notes" : entity.key==="enquiry" ? "question" : null;
+  const changingGuest = !!record && !!guestTextKey && ((data.customer || null)!==record.customer_id ||
+    record.data.intake_contact_state==="review" && data.confirm_intake_contact===true);
+  const nextGuestText = guestTextKey ? stringValue(data[guestTextKey]).trim() : "";
+  const pendingGuestText = changingGuest && !!guestTextKey && !!nextGuestText && nextGuestText!==stringValue(record?.data[guestTextKey]).trim();
   const [detail,setDetail] = useState<Details|null>(null);
   const [loading,setLoading] = useState(false);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState("");
   const [notice,setNotice] = useState("");
-  const [share,setShare] = useState("");
+  const [sharedLink,setSharedLink] = useState<{url:string;authority:number}|null>(null);
+  const share = sharedLink && sharedLink.authority===record?.guest_authority ? sharedLink.url : null;
   const [checkout,setCheckout] = useState<Checkout|null>(null);
   const [refund,setRefund] = useState("");
   const [priceItem,setPriceItem] = useState("");
@@ -80,8 +95,9 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
   }
   async function save(event:FormEvent) {
     event.preventDefault();
-    const allowed = operator ? data : Object.fromEntries(Object.entries(data)
+    const allowed = operator ? {...data} : Object.fromEntries(Object.entries(data)
       .filter(([key])=>["starts_at","ends_at","resolution"].includes(key)));
+    if (changingGuest && !pendingGuestText && guestTextKey) delete allowed[guestTextKey];
     const item = await run(() => requestJson<AppRecord>("record",{id,kind:entity.key,title,status,version:record?.version,
       data:allowed}));
     if (!item) return;
@@ -106,15 +122,17 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
     });
   }
   async function makeShare() {
-    const response = await run(() => requestJson<{url:string}>("share",{id}));
-    if (response) setShare(response.url);
+    if (!record) return;
+    const authority = record.guest_authority;
+    const response = await run(() => requestJson<{url:string}>("share",{id,guestAuthority:authority}));
+    if (response) setSharedLink({url:response.url,authority});
   }
   async function send(event:FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const due = stringValue(form.get("due"));
     await run(async () => {
-      await requestJson("message",{id,channel:form.get("channel"),subject:form.get("subject"),body:form.get("body"),
+      await requestJson("message",{id,guestAuthority:record?.guest_authority,channel:form.get("channel"),subject:form.get("subject"),body:form.get("body"),
         due:due ? new Date(due).toISOString() : undefined,link:form.get("link")==="on"});
       await updateDetails();setNotice("Message queued.");
     });
@@ -183,9 +201,26 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               onChange={(event)=>setTitle(event.target.value)}/></label>
             <label className="field"><span>Status</span><select aria-label="Status" value={status} onChange={(event)=>setStatus(event.target.value)}>
               {choices.map((item)=><option value={item} key={item}>{labelFor(item)}</option>)}</select></label>
-            {entity.fields.filter((field)=>operator || ["starts_at","ends_at","resolution"].includes(field.key)).map((field)=><FieldInput key={field.key}
-              field={field} timezone={timeZone} value={data[field.key]} records={records} people={people}
+            {entity.fields.filter((field)=>(operator || ["starts_at","ends_at","resolution"].includes(field.key)) &&
+              !(changingGuest && !pendingGuestText && field.key===guestTextKey)).map((field)=><FieldInput key={field.key}
+              field={entity.key==="tour_template"&&field.key==="location"&&!scopedLocation(profile)
+                ? {...field,hint:"Leave blank to publish a shared fallback."} : record && !guestFieldVisible(record,field.key)
+                  ? {...field,required:false} : field}
+              timezone={timeZone} value={data[field.key]} records={records} people={people}
+              choices={referenceChoices(field)}
               change={(value)=>setData((before)=>({...before,[field.key]:value}))}/>)}
+            {changingGuest ? <small className="wide">{pendingGuestText ? "Clear the pending text to save the contact now."
+              : "Save the guest change or confirmation before writing new guest text."}</small> : null}
+            {operator&&record?.data.intake_contact_state&&
+              (record.data.intake_contact_state!=="confirmed"||data.customer!==record.customer_id) ? <div className="field wide">
+              <label className="toggle-line">
+                <input type="checkbox" checked={data.confirm_intake_contact===true}
+                  onChange={(event)=>setData((before)=>({...before,confirm_intake_contact:event.target.checked}))}/>
+                <span>Confirm guest contact</span>
+              </label>
+              <small>{record.data.intake_contact_state==="review" ? "Contact verification is pending. " : ""}
+                After confirmation, the linked guest account can see this record and the verified contact can receive messages.</small>
+            </div>:null}
             {operator && priced.length && entity.fields.some((field)=>field.key==="line_items") ? <div className="field wide">
               <label htmlFor="price-book-select">Use the price book</label>
               <div className="actions"><select id="price-book-select" value={priceItem} onChange={(event)=>setPriceItem(event.target.value)}>
@@ -298,7 +333,7 @@ export function RecordEditor({entity,record,initial,records,people,profile,zone,
               <label className="toggle-line wide"><input name="link" type="checkbox" defaultChecked/><span>Include customer link</span></label>
             </div>
             <div className="actions"><button className="button primary" disabled={busy||!record.customer_id} type="submit">Queue message</button>
-              {mode==="demo"?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
+              {mode==="demo"&&!scopedLocation(profile)?<button type="button" className="button subtle" disabled={busy} onClick={()=>{
                 void run(async()=>{setLoading(true);try{await requestJson("outbox/run",{});await updateDetails();setNotice("Local queue processed.");}
                 finally{setLoading(false);}});
               }}>{loading?"Processing…":"Process local queue"}</button>:null}

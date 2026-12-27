@@ -15,6 +15,21 @@ export function parse<T>(schema: z.ZodType<T>, input: unknown): T {
 }
 
 export const uuid = z.uuid();
+const uniqueIds = (values: string[]) => new Set(values).size === values.length;
+export const travelerTierInput = z.array(z.string().regex(
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:([1-9]|[1-4][0-9]|50)$/i,
+  "Enter a valid number of guests for this ticket tier.",
+).toLowerCase()).max(12,"Use at most 12 ticket tiers.")
+  .refine(values => uniqueIds(values.map(value => value.split(":")[0])),"Use each ticket tier once.")
+  .refine(values => values.reduce((total,value) => total + Number(value.split(":")[1]),0) <= 50,
+    "A booking can include up to 50 guests.");
+
+const reservationInput = z.looseObject({
+  quantity:z.union([z.number(),z.string().regex(/^\d{1,2}$/)]).transform(Number).pipe(z.number().int().min(1).max(50)).optional(),
+  tier_lines:travelerTierInput.optional(),
+  addons:z.array(uuid.transform(value => value.toLowerCase())).max(30).refine(uniqueIds,"Use each add-on once.").optional(),
+});
+
 export const draftSchema = z.object({
   id: uuid.optional(),
   kind: z.string().min(2).max(40),
@@ -36,6 +51,12 @@ export const intakeSchema = z.object({
   waitlist: z.boolean().default(false),
   payLater:z.boolean().default(false),
   passToken: z.string().max(150).optional(),
+}).transform((input, context) => {
+  if (input.mode !== "reservation") return input;
+  const result = reservationInput.safeParse(input.data);
+  if (result.success) return {...input,data:result.data};
+  for (const issue of result.error.issues) context.addIssue({...issue,path:["data",...issue.path]});
+  return z.NEVER;
 });
 export type IntakeInput = z.infer<typeof intakeSchema>;
 
@@ -123,7 +144,7 @@ function parseLineItems(input: unknown): LineItem[] {
 }
 
 function inputForField(field: Field, value: unknown, zone: string) {
-  if (field.type==="tiers") return parse(z.array(z.string().regex(/^[0-9a-f-]{36}:[1-9][0-9]?$/i)).max(12),value??[]);
+  if (field.type==="tiers") return parse(travelerTierInput,value??[]);
   if (field.type === "toggle") return value === true || value === "true";
   if (field.type === "references") return [...new Set(parse(z.array(uuid).max(30), value ?? []))];
   if (field.type === "lines") return parseLineItems(value ?? []);

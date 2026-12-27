@@ -28,6 +28,7 @@ export type AppRecord = {
   hold_until: string | null;
   amount_cents: number;
   version: number;
+  guest_authority: number;
   created_at: string;
   updated_at: string;
 };
@@ -53,6 +54,7 @@ export type FileRow = { id: string; filename: string; mime: string; created_at: 
 export type MessageRow = {
   id: string;
   record_id: string;
+  guest_authority: number;
   channel: "email" | "sms";
   recipient: string;
   subject: string;
@@ -213,17 +215,25 @@ export type PortalView = {
   canCancel: boolean;
   canMessage: boolean;
   canWaive: boolean;
+  waiverConsent?: string;
   autoBalance?:{state:string|null;offer:boolean;amount:number;due:string};
   participants?:{position:number;participant:string|null;signer:string|null;signedAt:string|null}[];
   signature?: string;
   payments: { purpose: PaymentPurpose; label: string; amount: number }[];
 };
 
+export type BalanceConsent = {amount:number;due:string};
+
 export const closedStates = new Set(["archived","cancelled","void","expired","refunded","declined","ended"]);
 export const operatorRoles = new Set<Role>(["owner","manager","staff"]);
 
 export function isOperator(profile: Profile) {
   return operatorRoles.has(profile.role);
+}
+
+export function guestFieldVisible(record: AppRecord, key:string) {
+  const guestText = record.kind === "reservation" && key === "guest_notes" || record.kind === "enquiry" && key === "question";
+  return !guestText || (record.data.guest_content_authority ?? 1) === record.guest_authority;
 }
 
 export function stringValue(input: unknown) {
@@ -245,9 +255,23 @@ export function allowedStates(entity: Entity, status: string): readonly string[]
   return entity.states.includes(status) ? entity.states : [status];
 }
 
+export function scopedLocation(profile: Pick<Profile,"role"|"location_id">) {
+  return profile.role === "owner" ? null : profile.location_id;
+}
+
+export const sharedReferenceKinds:readonly string[] = ["activity","resource","waiver","ticket_tier","addon"];
+
+export function availableAtLocation(location: string | null, optionLocation: FieldValue | undefined) {
+  return !optionLocation || optionLocation === location;
+}
+
 export function canView(profile: Profile, record: AppRecord) {
-  if (profile.role === "owner" || profile.role === "manager") return true;
-  if (profile.role === "staff") return !profile.location_id || profile.location_id === record.location_id;
-  if (profile.role === "vendor") return record.assignee_id === profile.id;
-  return !!profile.customer_id && (record.id === profile.customer_id || record.customer_id === profile.customer_id);
+  const location = scopedLocation(profile);
+  const recordLocation = record.kind === "location" ? record.id : record.location_id;
+  if (location && recordLocation !== location) return false;
+  if (profile.role === "customer") {
+    return record.data.intake_contact_state !== "review" && !!profile.customer_id &&
+      (record.id === profile.customer_id || record.customer_id === profile.customer_id);
+  }
+  return profile.role !== "vendor" || record.assignee_id === profile.id;
 }

@@ -1,6 +1,6 @@
-import { attachTourBalanceAuthority,tourAutoEnabled } from "./tour-auto-balance";
+import { attachTourBalanceAuthority,tourBalanceOffer } from "./tour-auto-balance";
 import Stripe from "stripe";
-import type { AppRecord, Charge, PaymentPurpose, Profile } from "./model";
+import type { AppRecord, BalanceConsent, Charge, PaymentPurpose, Profile } from "./model";
 import { admin, appOrigin, first, integrationsMode, must } from "./database";
 import { allowedPayments } from "./payment-rules";
 import { assertManager, assertReader, entityFor, recordById } from "./records";
@@ -34,7 +34,7 @@ async function authorizedRecord(id: string | undefined, token: string | undefine
 }
 
 export async function beginCheckout(
-  input: {id?:string;token?:string;purpose:PaymentPurpose;saveMethod?:boolean},
+  input: {id?:string;token?:string;purpose:PaymentPurpose;saveMethod?:boolean;balanceConsent?:BalanceConsent},
   profile?: Profile,
 ) {
   const row = await authorizedRecord(input.id,input.token,profile);
@@ -42,21 +42,27 @@ export async function beginCheckout(
   if (mode === "disabled") throw new AppError("Online payments are off for this installation.",503,"PAYMENTS_DISABLED");
   const rule = allowedPayments(entityFor(row.kind),row).find(({purpose}) => purpose === input.purpose);
   if (!rule) throw new AppError("This charge is no longer available.",409,"PAYMENT");
+  if (input.saveMethod) {
+    const offer = tourBalanceOffer(row);
+    if (!input.token || rule.purpose!=="deposit" || !offer || offer.amount!==input.balanceConsent?.amount || offer.due!==input.balanceConsent.due) {
+      throw new AppError("The automatic balance terms changed. Review the updated amount and date before agreeing.",409,"CONSENT");
+    }
+  }
   const cadence = rule.period && row.data[rule.period];
   const period = cadence === "month" || cadence === "year" ? cadence : null;
   const db = admin();
   const stripe = stripeClient();
   if (mode !== "demo") webhookSecret();
+  const returnTo = mode === "demo" ? "" : appOrigin() + (input.token ? "/portal/" + input.token : "/workspace?record=" + row.id);
   const charge = first(must(await db.rpc("app_begin_payment",{
     p_record:row.id,p_version:row.version,p_purpose:rule.purpose,p_amount:rule.amount,
     p_period:period,p_target:rule.target ?? null,
-    p_save_method:!!input.token && input.saveMethod===true && tourAutoEnabled(),
+    p_save_method:input.saveMethod===true,p_balance_consent:input.balanceConsent ?? null,
   })) as Charge | Charge[]);
   if (mode === "demo") return {payment:charge.id,amount:charge.amount,mode:"demo" as const,url:null};
   if (charge.checkout_url) return {payment:charge.id,amount:charge.amount,mode:"stripe" as const,url:charge.checkout_url};
-  const returnTo = appOrigin() + (input.token ? "/portal/" + input.token : "/workspace?record=" + row.id);
   const chargeMetadata = {payment_id:charge.id,record_id:row.id};
-  const session = await stripe.checkout.sessions.create({
+  const params: Stripe.Checkout.SessionCreateParams = {
     mode:period ? "subscription" : "payment",
     success_url:returnTo,
     cancel_url:returnTo,
@@ -70,9 +76,22 @@ export async function beginCheckout(
       currency:"usd",unit_amount:charge.amount,product_data:{name:row.title},
       ...(period ? {recurring:{interval:period}} : {}),
     }}],
-  },{idempotencyKey:"cybergenie-checkout-" + charge.id}).catch(() => {
-    throw new AppError("Stripe could not start checkout. Try again shortly.",502,"PROVIDER");
-  });
+  };
+  const attempt = must(await db.rpc("app_begin_checkout_submission",{p_record:row.id,p_payment:charge.id,
+    p_authority:row.guest_authority,p_version:row.version}));
+  if (!attempt) throw new AppError("This checkout is no longer available. Refresh the booking to try again.",409,"PAYMENT");
+  let requests = 0;
+  stripe.on("request",() => { requests++; });
+  const session = await stripe.checkout.sessions.create(params,{idempotencyKey:"cybergenie-checkout-" + charge.id})
+    .catch(async (error:unknown) => {
+      const rejected = error instanceof Stripe.errors.StripeAuthenticationError || error instanceof Stripe.errors.StripeRateLimitError ||
+        error instanceof Stripe.errors.StripeInvalidRequestError &&
+        ["parameter_missing","parameter_unknown","parameter_invalid_empty","parameter_invalid_integer"].includes(error.code ?? "");
+      if (attempt===1 && requests===1 && rejected) {
+        must(await db.rpc("app_void_first_rejected_checkout",{p_record:row.id,p_payment:charge.id}));
+      }
+      throw new AppError("Stripe could not start checkout. Try again shortly.",502,"PROVIDER");
+    });
   if (!session.url) throw new AppError("Stripe returned no checkout link.",502,"PROVIDER");
   must(await db.from("app_payments").update({provider_checkout:session.id,checkout_url:session.url}).eq("id",charge.id));
   return {payment:charge.id,amount:charge.amount,mode:"stripe" as const,url:session.url};
